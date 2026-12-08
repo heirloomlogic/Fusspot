@@ -1,7 +1,14 @@
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use fusspot::config::{load_config, MacLaunchMode};
-use fusspot::run::{find_built_app, pick_device, pick_simulator, split_launch_args};
+use fusspot::run::{
+    build_xcodebuild_test_args, find_built_app, pick_device, pick_simulator, resolve_test_timeout,
+    split_launch_args,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -239,4 +246,551 @@ tv = "Apple TV 4K (3rd generation)"
         loaded.config.platforms["ios"].min_runtime.as_deref(),
         Some("18.6")
     );
+    assert_eq!(loaded.config.run.test_timeout, 600);
+}
+
+#[test]
+fn parses_run_test_timeout_and_rejects_negative_values() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("fusspot.toml");
+    fs::write(
+        &cfg_path,
+        r#"
+[app]
+bundle_id = "com.heirloomlogic.demo"
+team_id = "K23JVP3VA8"
+project = "Demo.xcodeproj"
+
+[platforms.mac]
+scheme = "Demo"
+
+[run]
+test_timeout = 120
+"#,
+    )
+    .unwrap();
+
+    let loaded = load_config(&cfg_path).unwrap();
+    assert_eq!(loaded.config.run.test_timeout, 120);
+
+    let zero_cfg_path = tmp.path().join("zero-fusspot.toml");
+    fs::write(
+        &zero_cfg_path,
+        r#"
+[app]
+bundle_id = "com.heirloomlogic.demo"
+team_id = "K23JVP3VA8"
+project = "Demo.xcodeproj"
+
+[run]
+test_timeout = 0
+"#,
+    )
+    .unwrap();
+    let zero_loaded = load_config(&zero_cfg_path).unwrap();
+    assert_eq!(zero_loaded.config.run.test_timeout, 0);
+
+    let omitted_cfg_path = tmp.path().join("omitted-fusspot.toml");
+    fs::write(
+        &omitted_cfg_path,
+        r#"
+[app]
+bundle_id = "com.heirloomlogic.demo"
+team_id = "K23JVP3VA8"
+project = "Demo.xcodeproj"
+"#,
+    )
+    .unwrap();
+    let omitted_loaded = load_config(&omitted_cfg_path).unwrap();
+    assert_eq!(omitted_loaded.config.run.test_timeout, 600);
+
+    let bad_cfg_path = tmp.path().join("bad-fusspot.toml");
+    fs::write(
+        &bad_cfg_path,
+        r#"
+[app]
+bundle_id = "com.heirloomlogic.demo"
+team_id = "K23JVP3VA8"
+project = "Demo.xcodeproj"
+
+[run]
+test_timeout = -5
+"#,
+    )
+    .unwrap();
+    assert!(load_config(&bad_cfg_path).is_err());
+}
+
+#[test]
+fn resolve_test_timeout_handles_precedence_and_zero_disable() {
+    assert_eq!(resolve_test_timeout(None, 600), Some(600));
+    assert_eq!(resolve_test_timeout(None, 120), Some(120));
+    assert_eq!(resolve_test_timeout(Some(45), 120), Some(45));
+    assert_eq!(resolve_test_timeout(Some(0), 120), None);
+    assert_eq!(resolve_test_timeout(None, 0), None);
+    assert_eq!(resolve_test_timeout(Some(30), 0), Some(30));
+}
+
+#[test]
+fn build_xcodebuild_test_args_injects_and_dedupes_timeout_flags() {
+    let project = Path::new("/tmp/Demo.xcodeproj");
+    let derived_data = Path::new("/tmp/.context/DerivedData");
+    let build_flags = vec!["-skipMacroValidation".to_string()];
+    let to_strings = |args: Vec<OsString>| -> Vec<String> {
+        args.into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+
+    // None / 0 inject no timeout flags
+    for disabled in [None, Some(0)] {
+        let args = to_strings(build_xcodebuild_test_args(
+            project,
+            "Demo",
+            "platform=macOS",
+            derived_data,
+            &build_flags,
+            disabled,
+            &["-only-testing:DemoTests".to_string()],
+        ));
+        assert_eq!(
+            args,
+            vec![
+                "test",
+                "-project",
+                "/tmp/Demo.xcodeproj",
+                "-scheme",
+                "Demo",
+                "-destination",
+                "platform=macOS",
+                "-derivedDataPath",
+                "/tmp/.context/DerivedData",
+                "-skipMacroValidation",
+                "-only-testing:DemoTests",
+            ]
+        );
+    }
+
+    // Some(120) injects both timeout flags between build_flags and extra_args
+    let args = to_strings(build_xcodebuild_test_args(
+        project,
+        "Demo",
+        "platform=macOS",
+        derived_data,
+        &build_flags,
+        Some(120),
+        &["-only-testing:DemoTests".to_string()],
+    ));
+    assert_eq!(
+        args,
+        vec![
+            "test",
+            "-project",
+            "/tmp/Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+            "-destination",
+            "platform=macOS",
+            "-derivedDataPath",
+            "/tmp/.context/DerivedData",
+            "-skipMacroValidation",
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "120",
+            "-only-testing:DemoTests",
+        ]
+    );
+
+    // extra_args explicitly disabling timeouts injects neither flag
+    let args = to_strings(build_xcodebuild_test_args(
+        project,
+        "Demo",
+        "platform=macOS",
+        derived_data,
+        &build_flags,
+        Some(120),
+        &["-test-timeouts-enabled".to_string(), "NO".to_string()],
+    ));
+    assert_eq!(
+        args,
+        vec![
+            "test",
+            "-project",
+            "/tmp/Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+            "-destination",
+            "platform=macOS",
+            "-derivedDataPath",
+            "/tmp/.context/DerivedData",
+            "-skipMacroValidation",
+            "-test-timeouts-enabled",
+            "NO",
+        ]
+    );
+
+    // extra_args specifying allowance injects only -test-timeouts-enabled YES
+    let args = to_strings(build_xcodebuild_test_args(
+        project,
+        "Demo",
+        "platform=macOS",
+        derived_data,
+        &build_flags,
+        Some(120),
+        &[
+            "-default-test-execution-time-allowance".to_string(),
+            "300".to_string(),
+        ],
+    ));
+    assert_eq!(
+        args,
+        vec![
+            "test",
+            "-project",
+            "/tmp/Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+            "-destination",
+            "platform=macOS",
+            "-derivedDataPath",
+            "/tmp/.context/DerivedData",
+            "-skipMacroValidation",
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "300",
+        ]
+    );
+
+    // build_flags specifying -test-timeouts-enabled YES injects only allowance
+    let flags_with_enabled = vec![
+        "-skipMacroValidation".to_string(),
+        "-test-timeouts-enabled".to_string(),
+        "YES".to_string(),
+    ];
+    let args = to_strings(build_xcodebuild_test_args(
+        project,
+        "Demo",
+        "platform=macOS",
+        derived_data,
+        &flags_with_enabled,
+        Some(120),
+        &[],
+    ));
+    assert_eq!(
+        args,
+        vec![
+            "test",
+            "-project",
+            "/tmp/Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+            "-destination",
+            "platform=macOS",
+            "-derivedDataPath",
+            "/tmp/.context/DerivedData",
+            "-skipMacroValidation",
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "120",
+        ]
+    );
+
+    // extra_args providing both flags injects neither
+    let args = to_strings(build_xcodebuild_test_args(
+        project,
+        "Demo",
+        "platform=macOS",
+        derived_data,
+        &build_flags,
+        Some(120),
+        &[
+            "-test-timeouts-enabled".to_string(),
+            "YES".to_string(),
+            "-default-test-execution-time-allowance".to_string(),
+            "300".to_string(),
+        ],
+    ));
+    assert_eq!(
+        args,
+        vec![
+            "test",
+            "-project",
+            "/tmp/Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+            "-destination",
+            "platform=macOS",
+            "-derivedDataPath",
+            "/tmp/.context/DerivedData",
+            "-skipMacroValidation",
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "300",
+        ]
+    );
+}
+
+struct FussTestHarness {
+    _tmp: TempDir,
+    repo_dir: PathBuf,
+    bin_dir: PathBuf,
+    args_out: PathBuf,
+}
+
+impl FussTestHarness {
+    fn new(config_timeout: Option<u64>) -> Self {
+        let tmp = TempDir::new().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        let bin_dir = tmp.path().join("bin");
+        let args_out = tmp.path().join("xcodebuild-args.txt");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let timeout_line = match config_timeout {
+            Some(secs) => format!("test_timeout = {secs}\n"),
+            None => String::new(),
+        };
+        fs::write(
+            repo_dir.join("fusspot.toml"),
+            format!(
+                r#"
+[app]
+bundle_id = "com.heirloomlogic.demo"
+team_id = "K23JVP3VA8"
+project = "Demo.xcodeproj"
+
+[platforms.mac]
+scheme = "Demo"
+
+[run]
+{timeout_line}"#
+            ),
+        )
+        .unwrap();
+
+        let mock_xcodebuild = bin_dir.join("xcodebuild");
+        fs::write(
+            &mock_xcodebuild,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_OUT\"\n",
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&mock_xcodebuild).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&mock_xcodebuild, perms).unwrap();
+
+        Self {
+            _tmp: tmp,
+            repo_dir,
+            bin_dir,
+            args_out,
+        }
+    }
+
+    fn run_fuss(&self, args: &[&str], timeout_env: Option<&str>) -> Output {
+        let _ = fs::remove_file(&self.args_out);
+        let path_env = format!(
+            "{}:{}",
+            self.bin_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fuss"));
+        cmd.current_dir(&self.repo_dir)
+            .args(args)
+            .env("PATH", path_env)
+            .env("ARGS_OUT", &self.args_out)
+            .env_remove("DRY_RUN");
+        match timeout_env {
+            Some(val) => {
+                cmd.env("TEST_TIMEOUT", val);
+            }
+            None => {
+                cmd.env_remove("TEST_TIMEOUT");
+            }
+        }
+        cmd.output().unwrap()
+    }
+
+    fn recorded_args(&self) -> Vec<String> {
+        fs::read_to_string(&self.args_out)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+}
+
+#[test]
+fn cli_test_timeout_precedence_env_and_dry_run() {
+    let harness = FussTestHarness::new(Some(90));
+
+    // 1. Default config timeout (90s)
+    let out = harness.run_fuss(&["test", "mac"], None);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("(timeout: 90s)"), "stdout: {stdout}");
+    let args = harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "90"
+        ]));
+
+    // 2. --timeout 45 overrides config timeout
+    let out = harness.run_fuss(&["test", "mac", "--timeout", "45"], None);
+    assert!(out.status.success());
+    let args = harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "45"
+        ]));
+
+    // 3. --timeout 0 disables config timeout
+    let out = harness.run_fuss(&["test", "mac", "--timeout", "0"], None);
+    assert!(out.status.success());
+    let args = harness.recorded_args();
+    assert!(!args.iter().any(|a| a == "-test-timeouts-enabled"));
+    assert!(!args
+        .iter()
+        .any(|a| a == "-default-test-execution-time-allowance"));
+
+    // 4. TEST_TIMEOUT=30 overrides config timeout
+    let out = harness.run_fuss(&["test", "mac"], Some("30"));
+    assert!(out.status.success());
+    let args = harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "30"
+        ]));
+
+    // 5. TEST_TIMEOUT=0 disables config timeout
+    let out = harness.run_fuss(&["test", "mac"], Some("0"));
+    assert!(out.status.success());
+    let args = harness.recorded_args();
+    assert!(!args.iter().any(|a| a == "-test-timeouts-enabled"));
+    assert!(!args
+        .iter()
+        .any(|a| a == "-default-test-execution-time-allowance"));
+
+    // 6. TEST_TIMEOUT="" falls back to config timeout (90s)
+    let out = harness.run_fuss(&["test", "mac"], Some(""));
+    assert!(out.status.success());
+    let args = harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "90"
+        ]));
+
+    // 7. TEST_TIMEOUT=bogus exits 2 with clear error on stderr
+    let out = harness.run_fuss(&["test", "mac"], Some("bogus"));
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("TEST_TIMEOUT"), "stderr: {stderr}");
+
+    // 8. TEST_TIMEOUT=bogus + --timeout 60 succeeds with 60s (CLI takes precedence)
+    let out = harness.run_fuss(&["test", "mac", "--timeout", "60"], Some("bogus"));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let args = harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "60"
+        ]));
+
+    // 9. --dry-run prints timeout=90s when active, omits timeout= when disabled
+    let out = harness.run_fuss(&["test", "mac", "--dry-run"], None);
+    assert!(out.status.success());
+    assert!(!harness.args_out.exists());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("timeout=90s"), "stdout: {stdout}");
+
+    let out = harness.run_fuss(&["test", "mac", "--dry-run", "--timeout", "0"], None);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("timeout="), "stdout: {stdout}");
+
+    let out = harness.run_fuss(
+        &[
+            "test",
+            "mac",
+            "--dry-run",
+            "--",
+            "-test-timeouts-enabled",
+            "NO",
+        ],
+        None,
+    );
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("timeout="), "stdout: {stdout}");
+
+    // 10. Omitted [run].test_timeout defaults to 600s (10 minutes), and --timeout 0 disables it
+    let default_harness = FussTestHarness::new(None);
+    let out = default_harness.run_fuss(&["test", "mac"], None);
+    assert!(out.status.success());
+    let args = default_harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "600"
+        ]));
+    let out = default_harness.run_fuss(&["test", "mac", "--dry-run"], None);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("timeout=600s"), "stdout: {stdout}");
+
+    let out = default_harness.run_fuss(&["test", "mac", "--timeout", "0"], None);
+    assert!(out.status.success());
+    let args = default_harness.recorded_args();
+    assert!(!args.iter().any(|a| a == "-test-timeouts-enabled"));
+    assert!(!args
+        .iter()
+        .any(|a| a == "-default-test-execution-time-allowance"));
+
+    // 11. Explicit test_timeout = 0 in fusspot.toml disables timeouts by default, and --timeout 45 re-enables
+    let disabled_harness = FussTestHarness::new(Some(0));
+    let out = disabled_harness.run_fuss(&["test", "mac"], None);
+    assert!(out.status.success());
+    let args = disabled_harness.recorded_args();
+    assert!(!args.iter().any(|a| a == "-test-timeouts-enabled"));
+    assert!(!args
+        .iter()
+        .any(|a| a == "-default-test-execution-time-allowance"));
+
+    let out = disabled_harness.run_fuss(&["test", "mac", "--timeout", "45"], None);
+    assert!(out.status.success());
+    let args = disabled_harness.recorded_args();
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-test-timeouts-enabled",
+            "YES",
+            "-default-test-execution-time-allowance",
+            "45"
+        ]));
 }

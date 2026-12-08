@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -146,8 +147,92 @@ pub struct RunOptions {
 pub struct TestOptions {
     pub target: RunTarget,
     pub simulator: Option<String>,
+    pub timeout: Option<u64>,
     pub dry_run: bool,
     pub extra_args: Vec<String>,
+}
+
+/// Resolve the effective per-test timeout in seconds.
+///
+/// CLI/env overrides config, and `0` disables any configured timeout.
+pub fn resolve_test_timeout(cli_timeout: Option<u64>, config_timeout: u64) -> Option<u64> {
+    match cli_timeout.unwrap_or(config_timeout) {
+        0 => None,
+        secs => Some(secs),
+    }
+}
+
+fn resolve_timeout_flags(
+    build_flags: &[String],
+    extra_args: &[String],
+    test_timeout: Option<u64>,
+) -> (Vec<String>, Option<u64>) {
+    let Some(secs) = test_timeout.filter(|&s| s > 0) else {
+        return (Vec::new(), None);
+    };
+
+    let mut has_timeouts_enabled = false;
+    let mut timeouts_explicitly_disabled = false;
+    let mut has_default_allowance = false;
+
+    for slice in [build_flags, extra_args] {
+        for (idx, arg) in slice.iter().enumerate() {
+            if arg == "-test-timeouts-enabled" {
+                has_timeouts_enabled = true;
+                timeouts_explicitly_disabled = slice
+                    .get(idx + 1)
+                    .is_some_and(|val| val.eq_ignore_ascii_case("NO"));
+            } else if arg == "-default-test-execution-time-allowance" {
+                has_default_allowance = true;
+            }
+        }
+    }
+
+    if timeouts_explicitly_disabled {
+        return (Vec::new(), None);
+    }
+
+    let mut flags = Vec::new();
+    let mut injected_allowance = None;
+    if !has_timeouts_enabled {
+        flags.push("-test-timeouts-enabled".to_string());
+        flags.push("YES".to_string());
+    }
+    if !has_default_allowance {
+        flags.push("-default-test-execution-time-allowance".to_string());
+        flags.push(secs.to_string());
+        injected_allowance = Some(secs);
+    }
+    (flags, injected_allowance)
+}
+
+/// Build the full `xcodebuild` argument vector for `fuss test`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_xcodebuild_test_args(
+    project_path: &Path,
+    scheme: &str,
+    destination: &str,
+    derived_data: &Path,
+    build_flags: &[String],
+    test_timeout: Option<u64>,
+    extra_args: &[String],
+) -> Vec<OsString> {
+    let (timeout_flags, _) = resolve_timeout_flags(build_flags, extra_args, test_timeout);
+    let mut args = vec![
+        OsString::from("test"),
+        OsString::from("-project"),
+        project_path.as_os_str().to_os_string(),
+        OsString::from("-scheme"),
+        OsString::from(scheme),
+        OsString::from("-destination"),
+        OsString::from(destination),
+        OsString::from("-derivedDataPath"),
+        derived_data.as_os_str().to_os_string(),
+    ];
+    args.extend(build_flags.iter().map(|s| OsString::from(s.as_str())));
+    args.extend(timeout_flags.into_iter().map(OsString::from));
+    args.extend(extra_args.iter().map(|s| OsString::from(s.as_str())));
+    args
 }
 
 pub fn parse_min_runtime(raw: &str) -> Result<(u64, u64), RunError> {
@@ -1161,6 +1246,8 @@ pub fn test_app(loaded: &LoadedConfig, opts: TestOptions) -> Result<(), RunError
     let derived_data = loaded.resolve_path(&loaded.config.run.derived_data);
     let project_path = loaded.resolve_path(&app.project);
     let build_flags = loaded.config.run.effective_build_flags(app);
+    let test_timeout = resolve_test_timeout(opts.timeout, loaded.config.run.test_timeout);
+    let (_, injected_timeout) = resolve_timeout_flags(&build_flags, &opts.extra_args, test_timeout);
 
     let (destination, label) = if opts.target == RunTarget::Mac {
         ("platform=macOS".to_string(), "macOS".to_string())
@@ -1187,11 +1274,18 @@ pub fn test_app(loaded: &LoadedConfig, opts: TestOptions) -> Result<(), RunError
     };
 
     if opts.dry_run {
-        println!(
-            "Dry run: test {} scheme={scheme}, destination={destination}, derivedData={}",
-            opts.target.as_str(),
-            derived_data.display()
-        );
+        match injected_timeout {
+            Some(secs) => println!(
+                "Dry run: test {} scheme={scheme}, destination={destination}, derivedData={}, timeout={secs}s",
+                opts.target.as_str(),
+                derived_data.display()
+            ),
+            None => println!(
+                "Dry run: test {} scheme={scheme}, destination={destination}, derivedData={}",
+                opts.target.as_str(),
+                derived_data.display()
+            ),
+        }
         for cmd in &app.pre_build {
             println!("  pre_build: {cmd}");
         }
@@ -1199,20 +1293,22 @@ pub fn test_app(loaded: &LoadedConfig, opts: TestOptions) -> Result<(), RunError
     }
 
     run_pre_build(&loaded.repo_root, app)?;
-    println!("Testing {scheme} on {label}...");
+    match injected_timeout {
+        Some(secs) => println!("Testing {scheme} on {label} (timeout: {secs}s)..."),
+        None => println!("Testing {scheme} on {label}..."),
+    }
+    let xcodebuild_args = build_xcodebuild_test_args(
+        &project_path,
+        scheme,
+        &destination,
+        &derived_data,
+        &build_flags,
+        test_timeout,
+        &opts.extra_args,
+    );
     let status = Command::new("xcodebuild")
         .current_dir(&loaded.repo_root)
-        .arg("test")
-        .arg("-project")
-        .arg(&project_path)
-        .arg("-scheme")
-        .arg(scheme)
-        .arg("-destination")
-        .arg(&destination)
-        .arg("-derivedDataPath")
-        .arg(&derived_data)
-        .args(&build_flags)
-        .args(&opts.extra_args)
+        .args(&xcodebuild_args)
         .status()
         .map_err(|e| RunError::Failed(format!("failed to run xcodebuild test: {e}")))?;
     if !status.success() {
