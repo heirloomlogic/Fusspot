@@ -306,7 +306,7 @@ fn extract_shared_field(
         }
     }
     if unique_values.len() > 1 {
-        non_watch.sort_by(|(a, _), (b, _)| a.cmp(b));
+        non_watch.sort_by_key(|(a, _)| *a);
         let summary: Vec<String> = non_watch
             .iter()
             .map(|(k, v)| format!("{k}={v:?}"))

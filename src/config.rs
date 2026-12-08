@@ -40,6 +40,8 @@ pub struct FusspotConfig {
     pub checks: ChecksConfig,
     #[serde(default)]
     pub store: StoreConfig,
+    #[serde(default)]
+    pub run: RunConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -85,7 +87,10 @@ pub enum VersionSource {
 #[serde(deny_unknown_fields)]
 pub struct PlatformConfig {
     pub scheme: Option<String>,
+    pub product_name: Option<String>,
     pub destination: Option<String>,
+    pub min_runtime: Option<String>,
+    pub preferred_simulator: Option<String>,
     #[serde(default = "default_true")]
     pub default: bool,
     pub disabled_reason: Option<String>,
@@ -98,6 +103,62 @@ pub struct PlatformConfig {
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MacLaunchMode {
+    #[default]
+    Exec,
+    Open,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RunConfig {
+    #[serde(default = "default_run_derived_data")]
+    pub derived_data: PathBuf,
+    #[serde(default = "default_run_configuration")]
+    pub configuration: String,
+    pub build_flags: Option<Vec<String>>,
+    #[serde(default)]
+    pub simulators: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mac_launch: MacLaunchMode,
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        Self {
+            derived_data: default_run_derived_data(),
+            configuration: default_run_configuration(),
+            build_flags: None,
+            simulators: BTreeMap::new(),
+            mac_launch: MacLaunchMode::Exec,
+        }
+    }
+}
+
+impl RunConfig {
+    pub fn effective_build_flags(&self, app: &AppConfig) -> Vec<String> {
+        match &self.build_flags {
+            Some(flags) => flags.clone(),
+            None => app
+                .archive_flags
+                .iter()
+                .filter(|f| f.as_str() != "-onlyUsePackageVersionsFromResolvedFile")
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+fn default_run_derived_data() -> PathBuf {
+    PathBuf::from(".context/DerivedData")
+}
+
+fn default_run_configuration() -> String {
+    "Debug".to_string()
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]

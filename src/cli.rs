@@ -14,6 +14,7 @@ use crate::metadata::parser::{
     normalize_locales, normalize_platforms, parse_store_docs, MetadataError,
 };
 use crate::metadata::sync::{dump_docs_json, run_diff_or_sync, MetadataAction, RealHelmRunner};
+use crate::run::{run_app, test_app, RunOptions, RunTarget, TestOptions};
 use crate::xcode::{resolve_gm_xcode, XcodeResolveOptions};
 
 #[derive(Debug, Parser)]
@@ -40,10 +41,65 @@ pub enum Commands {
     CheckCatalog(CheckCatalogArgs),
     /// Archive, verify, upload, and distribute a release to TestFlight
     Release(ReleaseArgs),
+    /// Build, install, and launch the app on macOS, a Simulator, or a paired device
+    Run(RunArgs),
+    /// Run xcodebuild tests on macOS or a Simulator
+    Test(TestArgs),
     /// Finish TestFlight distribution for a build already uploaded to App Store Connect
     Testflight(TestflightArgs),
     /// Lint, diff, sync, or dump App Store Connect metadata docs
     Metadata(MetadataCommand),
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Target platform (mac, iphone, ipad, tv, or watch)
+    pub target: RunTarget,
+    /// Deploy to a paired physical device instead of a Simulator
+    #[arg(long)]
+    pub device: bool,
+    /// Paired physical device name or UDID (defaults to first reachable paired device)
+    #[arg(long, env = "DEVICE")]
+    pub device_name: Option<String>,
+    /// Simulator name or UDID (defaults to booted or preferred device)
+    #[arg(long, env = "SIMULATOR")]
+    pub simulator: Option<String>,
+    /// Build configuration (defaults to [run].configuration or Debug)
+    #[arg(long)]
+    pub configuration: Option<String>,
+    /// Build without installing or launching
+    #[arg(long)]
+    pub build_only: bool,
+    /// With --build-only on a simulator target, build for generic/platform=<Family> Simulator
+    #[arg(long)]
+    pub generic: bool,
+    /// On macOS, launch via `open` instead of quitting/registering/exec'ing the binary
+    #[arg(long)]
+    pub open_app: bool,
+    /// Print the build/launch plan without modifying files or calling xcodebuild (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Extra arguments string passed to the launched app (split like shell tokens)
+    #[arg(long, env = "LAUNCH_ARGS")]
+    pub launch_args: Option<String>,
+    /// Trailing arguments passed directly to the launched app (after --)
+    #[arg(last = true)]
+    pub app_args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct TestArgs {
+    /// Target platform (mac, iphone, ipad, tv, or watch)
+    pub target: RunTarget,
+    /// Simulator name or UDID (defaults to booted or preferred device)
+    #[arg(long, env = "SIMULATOR")]
+    pub simulator: Option<String>,
+    /// Print the test plan without running xcodebuild (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Extra arguments forwarded to xcodebuild test (after --)
+    #[arg(last = true)]
+    pub extra_args: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -287,6 +343,26 @@ pub fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             };
             handle_release(args, &loaded, err)
         }
+        Commands::Run(args) => {
+            let loaded = match require_loaded_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err((code, msg)) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return code;
+                }
+            };
+            handle_run(args, &loaded, err)
+        }
+        Commands::Test(args) => {
+            let loaded = match require_loaded_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err((code, msg)) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return code;
+                }
+            };
+            handle_test(args, &loaded, err)
+        }
         Commands::Testflight(args) => {
             let loaded = match require_loaded_config(explicit_config.as_deref()) {
                 Ok(c) => c,
@@ -423,6 +499,45 @@ fn handle_release(args: ReleaseArgs, loaded: &LoadedConfig, err: &mut dyn Write)
         skip_distribute: args.skip_distribute,
     };
     match run_release(loaded, opts) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_run(args: RunArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 {
+    let opts = RunOptions {
+        target: args.target,
+        device: args.device,
+        device_name: non_empty(args.device_name),
+        simulator: non_empty(args.simulator),
+        configuration: non_empty(args.configuration),
+        build_only: args.build_only,
+        generic: args.generic,
+        open_app: args.open_app,
+        dry_run: args.dry_run || env_truthy("DRY_RUN"),
+        launch_args: non_empty(args.launch_args),
+        app_args: args.app_args,
+    };
+    match run_app(loaded, opts) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_test(args: TestArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 {
+    let opts = TestOptions {
+        target: args.target,
+        simulator: non_empty(args.simulator),
+        dry_run: args.dry_run || env_truthy("DRY_RUN"),
+        extra_args: args.extra_args,
+    };
+    match test_app(loaded, opts) {
         Ok(()) => 0,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");

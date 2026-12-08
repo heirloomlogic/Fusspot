@@ -46,11 +46,22 @@ verify_hardened_runtime = true
 
 [platforms.ios]
 scheme = "Gibbous"
+min_runtime = "18.6"
 required_extensions = ["PlugIns/GibbousWidgetExtension.appex"]
 
 [platforms.watch]
+scheme = "GibbousWatch"
+min_runtime = "11.0"
 default = false
 disabled_reason = "No App Store Connect platform holds a watch-only app beside an iOS app on one record."
+
+[run]
+derived_data = ".context/DerivedData"
+
+[run.simulators]
+iphone = "iPhone 17 Pro"
+ipad = "iPad Pro 13-inch (M5)"
+watch = "Apple Watch Series 11 (46mm)"
 
 [checks]
 string_catalog = "GibbousCore/Resources/Localizable.xcstrings"
@@ -61,9 +72,28 @@ submission = "Docs/SUBMISSION.md"
 platforms = ["mac", "ios"]
 ```
 
-For XcodeGen projects, set `version_source = { xcodegen = "Apple/project.yml" }` and `pre_build = ["xcodegen generate --spec Apple/project.yml"]` under `[app]`.
+For XcodeGen projects, set `version_source = { xcodegen = "Apple/project.yml" }` and `pre_build = ["xcodegen generate --spec Apple/project.yml"]` under `[app]`. Set `product_name` on a `[platforms.<name>]` table when the built `.app` name differs from `scheme` (for example `scheme = "KitakaMac"`, `product_name = "Kitaka"`).
 
 ## Commands
+
+### `fuss run` & `fuss test`
+
+Builds, installs, and launches (or tests) the app from `fusspot.toml`:
+
+```sh
+fuss run mac                          # quit running copies, register bundle, exec with attached stdio
+fuss run iphone                       # reuse booted or newest Simulator, install, launch with --console-pty
+fuss run iphone --device              # rank wired/connected paired iPhones via devicectl, install & launch
+fuss run ipad --simulator "iPad Air"  # override target Simulator name or UDID
+fuss run tv                           # Apple TV Simulator (or --device for paired Apple TV)
+fuss run watch --build-only --generic # generic/platform=watchOS Simulator build
+fuss run mac -- --my-app-flag         # forward trailing arguments (or pass --launch-args / LAUNCH_ARGS)
+fuss test mac                         # run macOS tests
+fuss test iphone                      # run iOS Simulator tests
+```
+
+- `fuss run` and `fuss test` use `[run].derived_data` (default `.context/DerivedData`) and `[run].build_flags` (defaulting to `[app].archive_flags` minus `-onlyUsePackageVersionsFromResolvedFile`), and intentionally allow Beta Xcode for local development.
+- Set `[run].mac_launch = "open"` (or pass `--open-app`) if a macOS app should be opened via LaunchServices `open` rather than `exec`.
 
 ### `fuss check-xcode`
 

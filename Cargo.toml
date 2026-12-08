@@ -19,15 +19,14 @@ path = "src/bin/fusspot.rs"
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
+ctrlc = { version = "3", features = ["termination"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
 plist = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "2"
+tempfile = "3"
 thiserror = "2"
 toml = "0.8"
 ureq = { version = "2", features = ["json"] }
-
-[dev-dependencies]
-tempfile = "3"
