@@ -16,6 +16,7 @@ use crate::metadata::parser::{
 };
 use crate::metadata::sync::{dump_docs_json, run_diff_or_sync, MetadataAction, RealHelmRunner};
 use crate::run::{run_app, test_app, RunOptions, RunTarget, TestOptions};
+use crate::update::{run_update, GitHubTransport, UpdateError, UpdateOptions, UpdateOutcome};
 use crate::xcode::{resolve_gm_xcode, XcodeResolveOptions};
 
 #[derive(Debug, Parser)]
@@ -52,6 +53,24 @@ pub enum Commands {
     Testflight(TestflightArgs),
     /// Lint, diff, sync, or dump App Store Connect metadata docs
     Metadata(MetadataCommand),
+    /// Update fuss to the latest (or specified) GitHub Release
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Specific release tag or version to install (e.g. v0.2.0 or 0.2.0; defaults to latest)
+    #[arg(long, value_name = "TAG")]
+    pub version: Option<String>,
+    /// Check whether a newer release is available without installing
+    #[arg(long)]
+    pub check: bool,
+    /// Reinstall even if already on the target version
+    #[arg(long)]
+    pub force: bool,
+    /// Print the update plan without downloading or replacing any binary (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -439,6 +458,7 @@ pub fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             };
             handle_metadata(cmd, loaded.as_ref(), out, err)
         }
+        Commands::Update(args) => handle_update(args, out, err),
     }
 }
 
@@ -565,6 +585,84 @@ fn handle_init(
             let _ = writeln!(err, "error: {e}");
             match e {
                 InitError::UnknownPlatform(_) | InitError::InvalidDirectory(_) => 2,
+                _ => 1,
+            }
+        }
+    }
+}
+
+fn handle_update(args: UpdateArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let opts = UpdateOptions {
+        version: non_empty(args.version),
+        check: args.check,
+        force: args.force,
+        dry_run: args.dry_run || env_truthy("DRY_RUN"),
+        ..Default::default()
+    };
+    let transport = GitHubTransport::new();
+    match run_update(&opts, &transport) {
+        Ok(UpdateOutcome::UpToDate { current, latest }) => {
+            let _ = writeln!(
+                out,
+                "fuss {current} is already up to date (latest: {latest})."
+            );
+            0
+        }
+        Ok(UpdateOutcome::NewerThanLatest { current, latest }) => {
+            let _ = writeln!(
+                out,
+                "fuss {current} is newer than latest release {latest} (pass --force to reinstall {latest})."
+            );
+            0
+        }
+        Ok(UpdateOutcome::UpdateAvailable {
+            current,
+            target,
+            target_triple,
+        }) => {
+            let _ = writeln!(out, "Update available: {current} -> {target}");
+            if let Some(triple) = target_triple {
+                let _ = writeln!(out, "  target: {triple}");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  target: no prebuilt binary for {}/{}; update via `cargo install --git https://github.com/heirloomlogic/Fusspot --force`",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
+            }
+            0
+        }
+        Ok(UpdateOutcome::DryRun {
+            current,
+            target,
+            target_triple,
+            install_path,
+            archive_url,
+        }) => {
+            let _ = writeln!(
+                out,
+                "Dry run: would update fuss {current} -> {target} ({target_triple})"
+            );
+            let _ = writeln!(out, "  install_path: {}", install_path.display());
+            let _ = writeln!(out, "  archive_url:  {archive_url}");
+            0
+        }
+        Ok(UpdateOutcome::Updated {
+            previous,
+            version,
+            installed_paths,
+        }) => {
+            let _ = writeln!(out, "Updated fuss {previous} -> {version}");
+            for path in installed_paths {
+                let _ = writeln!(out, "  installed: {}", path.display());
+            }
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            match e {
+                UpdateError::InvalidVersion(_) => 2,
                 _ => 1,
             }
         }
