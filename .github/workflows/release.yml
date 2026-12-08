@@ -90,10 +90,14 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           cd artifacts
           cat *.sha256 > SHA256SUMS.txt
           rm -f *.sha256
-          gh release create "$TAG" ./* --title "$TAG" --generate-notes
+          gh release create "$TAG" fusspot-*.tar.gz SHA256SUMS.txt \
+            --repo "$GH_REPO" \
+            --title "$TAG" \
+            --generate-notes
