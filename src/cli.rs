@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 
@@ -8,7 +8,8 @@ use crate::archive::{
     TestFlightCommandOptions,
 };
 use crate::catalog::{self, CatalogError};
-use crate::config::{discover_config, ConfigError, LoadedConfig};
+use crate::config::{discover_config, ConfigError, LoadedConfig, CONFIG_FILENAME};
+use crate::init::{init_repo, InitError, InitOptions};
 use crate::metadata::lint::{lint_fields, lint_markdown, print_lint_results};
 use crate::metadata::parser::{
     normalize_locales, normalize_platforms, parse_store_docs, MetadataError,
@@ -35,6 +36,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Initialize a repository with a fusspot.toml configuration
+    Init(InitArgs),
     /// Verify or auto-select a public (GM) Xcode and print its DEVELOPER_DIR
     CheckXcode(CheckXcodeArgs),
     /// Verify a .xcstrings catalog against project.pbxproj knownRegions
@@ -49,6 +52,42 @@ pub enum Commands {
     Testflight(TestflightArgs),
     /// Lint, diff, sync, or dump App Store Connect metadata docs
     Metadata(MetadataCommand),
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Repository directory to initialize (defaults to current working directory)
+    pub dir: Option<PathBuf>,
+    /// Bundle identifier (auto-detected from Xcode project / XcodeGen spec when omitted)
+    #[arg(long)]
+    pub bundle_id: Option<String>,
+    /// Apple Developer Team ID (auto-detected when omitted)
+    #[arg(long)]
+    pub team_id: Option<String>,
+    /// App Store Connect app ID
+    #[arg(long)]
+    pub asc_app_id: Option<String>,
+    /// Path to .xcodeproj (auto-detected when omitted)
+    #[arg(long)]
+    pub project: Option<PathBuf>,
+    /// Scheme name to use across platforms (auto-detected when omitted)
+    #[arg(long)]
+    pub scheme: Option<String>,
+    /// Target platform (mac, ios, tv, or watch); repeatable
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long)]
+    pub platforms: Option<String>,
+    /// Default per-test execution timeout in seconds for [run].test_timeout (default: 600; 0 disables)
+    #[arg(long, value_name = "SECONDS")]
+    pub test_timeout: Option<u64>,
+    /// Overwrite an existing fusspot.toml
+    #[arg(long)]
+    pub force: bool,
+    /// Print the generated fusspot.toml to stdout without writing a file (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -94,6 +133,9 @@ pub struct TestArgs {
     /// Simulator name or UDID (defaults to booted or preferred device)
     #[arg(long, env = "SIMULATOR")]
     pub simulator: Option<String>,
+    /// Per-test execution timeout in seconds (defaults to [run].test_timeout or 600; 0 disables; also reads TEST_TIMEOUT)
+    #[arg(long, value_name = "SECONDS")]
+    pub timeout: Option<u64>,
     /// Print the test plan without running xcodebuild (also reads DRY_RUN=1)
     #[arg(long)]
     pub dry_run: bool,
@@ -295,6 +337,19 @@ fn env_truthy(name: &str) -> bool {
     matches!(trimmed.as_str(), "1" | "true" | "yes" | "y" | "on")
 }
 
+fn env_u64(name: &str) -> Result<Option<u64>, String> {
+    let Ok(val) = std::env::var(name) else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed.parse::<u64>().map(Some).map_err(|_| {
+        format!("invalid {name} value {val:?}: expected a non-negative integer number of seconds")
+    })
+}
+
 fn non_empty(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -322,6 +377,7 @@ pub fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let explicit_config = non_empty_path(cli.config);
 
     match cli.command {
+        Commands::Init(args) => handle_init(args, explicit_config.as_deref(), out, err),
         Commands::CheckXcode(args) => handle_check_xcode(args, out, err),
         Commands::CheckCatalog(args) => {
             let loaded = match discover_config(explicit_config.as_deref()) {
@@ -398,6 +454,120 @@ fn require_loaded_config(
         )),
         Err(e @ ConfigError::NotFound(_)) => Err((2, e.to_string())),
         Err(e) => Err((1, e.to_string())),
+    }
+}
+
+fn handle_init(
+    args: InitArgs,
+    explicit_config: Option<&Path>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let (repo_dir, output_path) = if let Some(dir) = non_empty_path(args.dir) {
+        let out_path = explicit_config
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dir.join(CONFIG_FILENAME));
+        (dir, out_path)
+    } else if let Some(cfg) = explicit_config {
+        let dir = cfg
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        (dir, cfg.to_path_buf())
+    } else {
+        let dir = match std::env::current_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = writeln!(err, "error: failed to determine current directory: {e}");
+                return 1;
+            }
+        };
+        let out_path = dir.join(CONFIG_FILENAME);
+        (dir, out_path)
+    };
+
+    let mut raw_platforms = args.platform_list;
+    if let Some(p) = non_empty(args.platforms) {
+        raw_platforms.push(p);
+    }
+
+    let opts = InitOptions {
+        repo_dir,
+        output_path,
+        bundle_id: non_empty(args.bundle_id),
+        team_id: non_empty(args.team_id),
+        asc_app_id: non_empty(args.asc_app_id),
+        project: non_empty_path(args.project),
+        scheme: non_empty(args.scheme),
+        platforms: split_platform_tokens(&raw_platforms),
+        test_timeout: args.test_timeout,
+        force: args.force,
+        dry_run: args.dry_run || env_truthy("DRY_RUN"),
+    };
+
+    match init_repo(&opts) {
+        Ok(res) => {
+            if res.dry_run {
+                let _ = write!(out, "{}", res.rendered);
+                return 0;
+            }
+            let verb = if res.overwrote { "Updated" } else { "Created" };
+            let plat_names: Vec<&str> = res
+                .detected
+                .platforms
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
+            let _ = writeln!(out, "{verb} {}", res.output_path.display());
+            let _ = writeln!(out, "  bundle_id:    {}", res.detected.bundle_id);
+            let _ = writeln!(out, "  team_id:      {}", res.detected.team_id);
+            let _ = writeln!(out, "  project:      {}", res.detected.project.display());
+            let _ = writeln!(out, "  platforms:    {}", plat_names.join(", "));
+            let _ = writeln!(out, "  test_timeout: {}s", res.detected.test_timeout);
+            if let Some(cat) = &res.detected.string_catalog {
+                let _ = writeln!(out, "  catalog:      {}", cat.display());
+            }
+            let _ = writeln!(out, "\nNext steps:");
+            if res.detected.team_id_is_placeholder || res.detected.bundle_id_is_placeholder {
+                let _ = writeln!(
+                    out,
+                    "  - Replace placeholder bundle_id/team_id values in {}",
+                    res.output_path.display()
+                );
+            }
+            if !res.detected.project_exists {
+                if let Some(spec) = &res.detected.xcodegen_spec {
+                    let _ = writeln!(
+                        out,
+                        "  - Run `xcodegen generate --spec {}` to generate {}",
+                        spec.display(),
+                        res.detected.project.display()
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  - Update `project` in {} to point to your .xcodeproj",
+                        res.output_path.display()
+                    );
+                }
+            }
+            if let Some(first_plat) = res.detected.platforms.first() {
+                let _ = writeln!(
+                    out,
+                    "  - Verify with `fuss test {} --dry-run`",
+                    first_plat.name
+                );
+            }
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            match e {
+                InitError::UnknownPlatform(_) | InitError::InvalidDirectory(_) => 2,
+                _ => 1,
+            }
+        }
     }
 }
 
@@ -531,9 +701,20 @@ fn handle_run(args: RunArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 
 }
 
 fn handle_test(args: TestArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 {
+    let timeout = match args.timeout {
+        Some(secs) => Some(secs),
+        None => match env_u64("TEST_TIMEOUT") {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = writeln!(err, "error: {msg}");
+                return 2;
+            }
+        },
+    };
     let opts = TestOptions {
         target: args.target,
         simulator: non_empty(args.simulator),
+        timeout,
         dry_run: args.dry_run || env_truthy("DRY_RUN"),
         extra_args: args.extra_args,
     };

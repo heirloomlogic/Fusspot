@@ -57,6 +57,7 @@ disabled_reason = "No App Store Connect platform holds a watch-only app beside a
 
 [run]
 derived_data = ".context/DerivedData"
+test_timeout = 600
 
 [run.simulators]
 iphone = "iPhone 17 Pro"
@@ -76,6 +77,19 @@ For XcodeGen projects, set `version_source = { xcodegen = "Apple/project.yml" }`
 
 ## Commands
 
+### `fuss init`
+
+Bootstraps a repository with a `fusspot.toml` configuration (setting `[run].test_timeout = 600` for a 10-minute per-test timeout by default):
+
+```sh
+fuss init                             # detect project settings in current directory and write fusspot.toml
+fuss init path/to/repo --dry-run      # preview generated fusspot.toml on stdout without writing
+fuss init --platform mac,ios          # restrict configured platforms
+fuss init --test-timeout 900 --force  # override default test_timeout (600s) and overwrite existing config
+```
+
+- Auto-detects `.xcodeproj` (`project.pbxproj` bundle ID, Team ID, platforms, deployment targets, and shared `.xcscheme` files), XcodeGen `project.yml` (`version_source`, `pre_build`, targets), `.xcstrings` string catalogs, and `Docs/STORE-LISTING.md` / `Docs/SUBMISSION.md` when present, falling back to clean placeholders in empty repositories.
+
 ### `fuss run` & `fuss test`
 
 Builds, installs, and launches (or tests) the app from `fusspot.toml`:
@@ -89,10 +103,12 @@ fuss run tv                           # Apple TV Simulator (or --device for pair
 fuss run watch --build-only --generic # generic/platform=watchOS Simulator build
 fuss run mac -- --my-app-flag         # forward trailing arguments (or pass --launch-args / LAUNCH_ARGS)
 fuss test mac                         # run macOS tests
+fuss test mac --timeout 120           # run macOS tests with a 120s per-test timeout
 fuss test iphone                      # run iOS Simulator tests
 ```
 
 - `fuss run` and `fuss test` use `[run].derived_data` (default `.context/DerivedData`) and `[run].build_flags` (defaulting to `[app].archive_flags` minus `-onlyUsePackageVersionsFromResolvedFile`), and intentionally allow Beta Xcode for local development.
+- Set `[run].test_timeout` (defaults to `600` seconds / 10 minutes when omitted) or pass `--timeout <secs>` / `TEST_TIMEOUT=<secs>` to pass `-test-timeouts-enabled YES -default-test-execution-time-allowance <secs>` to `xcodebuild test`; pass `--timeout 0` (or set `test_timeout = 0` / `TEST_TIMEOUT=0`) to disable test timeouts.
 - Set `[run].mac_launch = "open"` (or pass `--open-app`) if a macOS app should be opened via LaunchServices `open` rather than `exec`.
 
 ### `fuss check-xcode`

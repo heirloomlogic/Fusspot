@@ -113,6 +113,8 @@ pub enum MacLaunchMode {
     Open,
 }
 
+pub const DEFAULT_TEST_TIMEOUT_SECS: u64 = 600;
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RunConfig {
@@ -125,6 +127,8 @@ pub struct RunConfig {
     pub simulators: BTreeMap<String, String>,
     #[serde(default)]
     pub mac_launch: MacLaunchMode,
+    #[serde(default = "default_run_test_timeout")]
+    pub test_timeout: u64,
 }
 
 impl Default for RunConfig {
@@ -135,6 +139,7 @@ impl Default for RunConfig {
             build_flags: None,
             simulators: BTreeMap::new(),
             mac_launch: MacLaunchMode::Exec,
+            test_timeout: default_run_test_timeout(),
         }
     }
 }
@@ -159,6 +164,10 @@ fn default_run_derived_data() -> PathBuf {
 
 fn default_run_configuration() -> String {
     "Debug".to_string()
+}
+
+fn default_run_test_timeout() -> u64 {
+    DEFAULT_TEST_TIMEOUT_SECS
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
