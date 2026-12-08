@@ -6,4 +6,5 @@ pub mod config;
 pub mod init;
 pub mod metadata;
 pub mod run;
+pub mod update;
 pub mod xcode;

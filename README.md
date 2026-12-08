@@ -151,6 +151,20 @@ fuss testflight <BUILD>
 - `fuss metadata sync` — Pushes changed fields to editable App Store Connect versions via `helm-asc`, deduplicating shared `appInfoLocalization` writes (`name`, `subtitle`) across universal iOS/macOS/tvOS platforms.
 - `fuss metadata dump` — Emits parsed metadata docs as JSON.
 
+### `fuss update`
+
+Checks for or installs prebuilt releases from GitHub Releases (`aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`):
+
+```sh
+fuss update                  # update to the latest GitHub Release
+fuss update --check          # check if a newer release is available without installing
+fuss update --version v0.2.0 # install a specific release tag (or 0.2.0)
+fuss update --force          # reinstall even if already on the target version
+fuss update --dry-run        # print target path and release URL without downloading
+```
+
+- Verifies the downloaded archive's SHA-256 digest against `SHA256SUMS.txt` before atomically replacing the current executable (and any regular-file `fusspot`/`fuss` sibling created by `cargo install`).
+
 ## Exit Codes
 
 - `0` — Success
