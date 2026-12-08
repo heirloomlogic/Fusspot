@@ -1,0 +1,666 @@
+use std::io::Write;
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+use crate::archive::{
+    run_release, run_testflight_only, split_platform_tokens, ReleaseOptions,
+    TestFlightCommandOptions,
+};
+use crate::catalog::{self, CatalogError};
+use crate::config::{discover_config, ConfigError, LoadedConfig};
+use crate::metadata::lint::{lint_fields, lint_markdown, print_lint_results};
+use crate::metadata::parser::{
+    normalize_locales, normalize_platforms, parse_store_docs, MetadataError,
+};
+use crate::metadata::sync::{dump_docs_json, run_diff_or_sync, MetadataAction, RealHelmRunner};
+use crate::xcode::{resolve_gm_xcode, XcodeResolveOptions};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "fuss",
+    bin_name = "fuss",
+    version,
+    about = "Fussy release safeguards, App Store Connect metadata tools, and TestFlight automation"
+)]
+pub struct Cli {
+    /// Path to fusspot.toml (auto-discovered walking upward from the working directory when omitted)
+    #[arg(long, global = true)]
+    pub config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Verify or auto-select a public (GM) Xcode and print its DEVELOPER_DIR
+    CheckXcode(CheckXcodeArgs),
+    /// Verify a .xcstrings catalog against project.pbxproj knownRegions
+    CheckCatalog(CheckCatalogArgs),
+    /// Archive, verify, upload, and distribute a release to TestFlight
+    Release(ReleaseArgs),
+    /// Finish TestFlight distribution for a build already uploaded to App Store Connect
+    Testflight(TestflightArgs),
+    /// Lint, diff, sync, or dump App Store Connect metadata docs
+    Metadata(MetadataCommand),
+}
+
+#[derive(Debug, Args)]
+pub struct CheckXcodeArgs {
+    /// Allow Beta/seed Xcode (also reads ALLOW_BETA_XCODE=1)
+    #[arg(long)]
+    pub allow_beta_xcode: bool,
+    /// Directory containing Xcode*.app bundles (default: /Applications)
+    #[arg(long, env = "XCODE_SEARCH_ROOT")]
+    pub search_root: Option<PathBuf>,
+    /// Override active xcode-select -p path (for testing)
+    #[arg(long, env = "XCODE_ACTIVE_DIR")]
+    pub active_dir: Option<PathBuf>,
+    /// Explicit DEVELOPER_DIR to validate instead of auto-selecting
+    #[arg(long, env = "DEVELOPER_DIR")]
+    pub developer_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct CheckCatalogArgs {
+    /// Path to Localizable.xcstrings (defaults to [checks].string_catalog in fusspot.toml)
+    #[arg(long)]
+    pub catalog: Option<PathBuf>,
+    /// Path to project.pbxproj (defaults to [checks].pbxproj or <app.project>/project.pbxproj)
+    #[arg(long)]
+    pub project: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReleaseArgs {
+    /// Target platforms (repeatable, or set PLATFORMS="mac ios")
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// Allow releasing with uncommitted git changes (also reads ALLOW_DIRTY=1)
+    #[arg(long)]
+    pub allow_dirty: bool,
+    /// Allow archiving with a Beta Xcode (also reads ALLOW_BETA_XCODE=1)
+    #[arg(long)]
+    pub allow_beta_xcode: bool,
+    /// External TestFlight beta group name (default from fusspot.toml or "Public Beta")
+    #[arg(long, env = "BETA_GROUP")]
+    pub beta_group: Option<String>,
+    /// What to Test text for TestFlight testers
+    #[arg(long, env = "WHAT_TO_TEST")]
+    pub what_to_test: Option<String>,
+    /// Print the release plan without modifying files or calling xcodebuild (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Build and verify archives without exporting/uploading or distributing
+    #[arg(long)]
+    pub skip_upload: bool,
+    /// Export/upload builds without waiting for TestFlight processing or submitting for review
+    #[arg(long)]
+    pub skip_distribute: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct TestflightArgs {
+    /// Build number already uploaded to App Store Connect
+    pub build: u64,
+    /// Marketing version string (defaults to reading from the Xcode project / XcodeGen spec)
+    #[arg(long, env = "VERSION")]
+    pub version: Option<String>,
+    /// Target platforms (repeatable, or set PLATFORMS="mac ios")
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// External TestFlight beta group name
+    #[arg(long, env = "BETA_GROUP")]
+    pub beta_group: Option<String>,
+    /// What to Test text for TestFlight testers
+    #[arg(long, env = "WHAT_TO_TEST")]
+    pub what_to_test: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct MetadataCommand {
+    #[command(subcommand)]
+    pub action: MetadataSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MetadataSubcommand {
+    /// Lint STORE-LISTING.md or direct App Store field values
+    Lint(MetadataLintArgs),
+    /// Compare local metadata docs against live App Store Connect via helm-asc
+    Diff(MetadataSyncArgs),
+    /// Push local metadata doc changes to editable App Store Connect versions via helm-asc
+    Sync(MetadataSyncArgs),
+    /// Print parsed store listing metadata as JSON
+    Dump(MetadataDumpArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct MetadataLintArgs {
+    /// Path to STORE-LISTING.md (falls back to [store].listing in fusspot.toml)
+    pub file: Option<PathBuf>,
+    /// Direct Title string to lint
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Direct Subtitle string to lint
+    #[arg(long)]
+    pub subtitle: Option<String>,
+    /// Direct comma-separated Keywords string to lint
+    #[arg(long)]
+    pub keywords: Option<String>,
+    /// Optional Promotional Text string to lint
+    #[arg(long)]
+    pub promo: Option<String>,
+    /// Locale for direct CLI linting
+    #[arg(long, default_value = "en-US")]
+    pub locale: String,
+    /// Treat warnings as failures
+    #[arg(long)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MetadataSyncArgs {
+    /// Path to STORE-LISTING.md (defaults to [store].listing or Docs/STORE-LISTING.md)
+    #[arg(long)]
+    pub store_listing: Option<PathBuf>,
+    /// Path to SUBMISSION.md (defaults to [store].submission or Docs/SUBMISSION.md)
+    #[arg(long)]
+    pub submission: Option<PathBuf>,
+    /// App Store Connect app ID (defaults to ASC_APP_ID or [app].asc_app_id)
+    #[arg(long, env = "ASC_APP_ID")]
+    pub app_id: Option<String>,
+    /// Target platform (mac, ios, or tv); repeatable
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// Target locale (e.g. en-US); repeatable
+    #[arg(long = "locale")]
+    pub locale_list: Vec<String>,
+    /// Space- or comma-separated locales (e.g. "en-US es-MX")
+    #[arg(long, env = "LOCALES")]
+    pub locales: Option<String>,
+    /// Target ASC version string (e.g. "1.1")
+    #[arg(long, env = "VERSION")]
+    pub version: Option<String>,
+    /// Plan writes without mutating App Store Connect (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Exit 1 if drift or required ASC asset errors are found (also reads CHECK=1)
+    #[arg(long)]
+    pub check: bool,
+    /// Exit 1 on drift, asset errors, or ASC readiness warnings
+    #[arg(long)]
+    pub strict: bool,
+    /// Skip live ASC screenshot, preview video, build, and URL readiness checks during diff
+    #[arg(long)]
+    pub skip_assets: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MetadataDumpArgs {
+    /// Path to STORE-LISTING.md (defaults to [store].listing or Docs/STORE-LISTING.md)
+    #[arg(long)]
+    pub store_listing: Option<PathBuf>,
+    /// Path to SUBMISSION.md (defaults to [store].submission or Docs/SUBMISSION.md)
+    #[arg(long)]
+    pub submission: Option<PathBuf>,
+    /// Target platform (mac, ios, or tv); repeatable
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// Target locale (e.g. en-US); repeatable
+    #[arg(long = "locale")]
+    pub locale_list: Vec<String>,
+    /// Space- or comma-separated locales (e.g. "en-US es-MX")
+    #[arg(long, env = "LOCALES")]
+    pub locales: Option<String>,
+    /// Target ASC version string (e.g. "1.1")
+    #[arg(long, env = "VERSION")]
+    pub version: Option<String>,
+}
+
+fn env_truthy(name: &str) -> bool {
+    let Ok(val) = std::env::var(name) else {
+        return false;
+    };
+    let trimmed = val.trim().to_ascii_lowercase();
+    matches!(trimmed.as_str(), "1" | "true" | "yes" | "y" | "on")
+}
+
+fn non_empty(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn non_empty_path(opt: Option<PathBuf>) -> Option<PathBuf> {
+    opt.filter(|p| !p.as_os_str().is_empty())
+}
+
+pub fn run() -> i32 {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(err) => {
+            let code = err.exit_code();
+            let _ = err.print();
+            return code;
+        }
+    };
+
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
+    execute(cli, &mut stdout, &mut stderr)
+}
+
+pub fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let explicit_config = non_empty_path(cli.config);
+
+    match cli.command {
+        Commands::CheckXcode(args) => handle_check_xcode(args, out, err),
+        Commands::CheckCatalog(args) => {
+            let loaded = match discover_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 1;
+                }
+            };
+            handle_check_catalog(args, loaded.as_ref(), out, err)
+        }
+        Commands::Release(args) => {
+            let loaded = match require_loaded_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err((code, msg)) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return code;
+                }
+            };
+            handle_release(args, &loaded, err)
+        }
+        Commands::Testflight(args) => {
+            let loaded = match require_loaded_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err((code, msg)) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return code;
+                }
+            };
+            handle_testflight(args, &loaded, err)
+        }
+        Commands::Metadata(cmd) => {
+            let loaded = match discover_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 1;
+                }
+            };
+            handle_metadata(cmd, loaded.as_ref(), out, err)
+        }
+    }
+}
+
+fn require_loaded_config(
+    explicit: Option<&std::path::Path>,
+) -> Result<LoadedConfig, (i32, String)> {
+    match discover_config(explicit) {
+        Ok(Some(cfg)) => Ok(cfg),
+        Ok(None) => Err((
+            2,
+            "no fusspot.toml found in this directory or any parent; pass --config <path>."
+                .to_string(),
+        )),
+        Err(e @ ConfigError::NotFound(_)) => Err((2, e.to_string())),
+        Err(e) => Err((1, e.to_string())),
+    }
+}
+
+fn handle_check_xcode(args: CheckXcodeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let opts = XcodeResolveOptions {
+        allow_beta: args.allow_beta_xcode || env_truthy("ALLOW_BETA_XCODE"),
+        search_root: non_empty_path(args.search_root)
+            .unwrap_or_else(|| PathBuf::from("/Applications")),
+        active_dir: non_empty_path(args.active_dir),
+        developer_dir: non_empty_path(args.developer_dir),
+    };
+    match resolve_gm_xcode(&opts) {
+        Ok(resolved) => {
+            for notice in &resolved.notices {
+                let _ = writeln!(err, "{notice}");
+            }
+            let _ = writeln!(out, "{}", resolved.developer_dir.display());
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_check_catalog(
+    args: CheckCatalogArgs,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let catalog_path = non_empty_path(args.catalog).or_else(|| {
+        loaded.and_then(|c| {
+            c.config
+                .checks
+                .string_catalog
+                .as_ref()
+                .map(|p| c.resolve_path(p))
+        })
+    });
+    let project_path = non_empty_path(args.project).or_else(|| {
+        loaded.and_then(|c| {
+            c.config
+                .checks
+                .pbxproj
+                .as_ref()
+                .map(|p| c.resolve_path(p))
+                .or_else(|| {
+                    c.config
+                        .app
+                        .as_ref()
+                        .map(|a| c.resolve_path(&a.project).join("project.pbxproj"))
+                })
+        })
+    });
+
+    let (Some(catalog), Some(project)) = (catalog_path, project_path) else {
+        let _ = writeln!(
+            err,
+            "error: pass --catalog <path> and --project <path>, or configure [checks].string_catalog in fusspot.toml"
+        );
+        return 2;
+    };
+
+    match catalog::check_catalog(&catalog, &project) {
+        Ok(report) => {
+            let _ = writeln!(
+                out,
+                "catalog ok: {} keys x {} languages, all translated",
+                report.key_count, report.region_count
+            );
+            0
+        }
+        Err(CatalogError::ValidationFailed(report)) => {
+            let _ = write!(err, "{}", report.format_failures());
+            1
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_release(args: ReleaseArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 {
+    let mut raw_platforms = args.platform_list;
+    if let Some(p) = non_empty(args.platforms) {
+        raw_platforms.push(p);
+    }
+    let opts = ReleaseOptions {
+        platforms: split_platform_tokens(&raw_platforms),
+        allow_dirty: args.allow_dirty || env_truthy("ALLOW_DIRTY"),
+        allow_beta_xcode: args.allow_beta_xcode || env_truthy("ALLOW_BETA_XCODE"),
+        beta_group: non_empty(args.beta_group),
+        what_to_test: non_empty(args.what_to_test),
+        dry_run: args.dry_run || env_truthy("DRY_RUN"),
+        skip_upload: args.skip_upload,
+        skip_distribute: args.skip_distribute,
+    };
+    match run_release(loaded, opts) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_testflight(args: TestflightArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 {
+    let mut raw_platforms = args.platform_list;
+    if let Some(p) = non_empty(args.platforms) {
+        raw_platforms.push(p);
+    }
+    let opts = TestFlightCommandOptions {
+        build: args.build,
+        version: non_empty(args.version),
+        platforms: split_platform_tokens(&raw_platforms),
+        beta_group: non_empty(args.beta_group),
+        what_to_test: non_empty(args.what_to_test),
+    };
+    match run_testflight_only(loaded, opts) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_metadata(
+    cmd: MetadataCommand,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match cmd.action {
+        MetadataSubcommand::Lint(args) => {
+            let file_arg = non_empty_path(args.file).or_else(|| {
+                if args.title.is_none() && args.subtitle.is_none() && args.keywords.is_none() {
+                    loaded.and_then(|c| c.config.store.listing.as_ref().map(|p| c.resolve_path(p)))
+                } else {
+                    None
+                }
+            });
+
+            let results = if let Some(path) = file_arg {
+                if !path.is_file() {
+                    let _ = writeln!(err, "ERROR: file not found: {}", path.display());
+                    return 2;
+                }
+                match lint_markdown(&path) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        let _ = writeln!(err, "error: {e}");
+                        return 1;
+                    }
+                }
+            } else if args.title.is_some() || args.subtitle.is_some() || args.keywords.is_some() {
+                vec![lint_fields(
+                    "CLI input",
+                    args.title.as_deref().unwrap_or(""),
+                    args.subtitle.as_deref().unwrap_or(""),
+                    args.keywords.as_deref().unwrap_or(""),
+                    args.promo.as_deref(),
+                    &args.locale,
+                )]
+            } else {
+                let _ = writeln!(
+                    err,
+                    "usage: fuss metadata lint <FILE> | --title ... --subtitle ... --keywords ..."
+                );
+                return 2;
+            };
+
+            print_lint_results(&results, args.strict, out)
+        }
+        MetadataSubcommand::Dump(args) => {
+            let listing_path = resolve_listing_path(args.store_listing, loaded);
+            let submission_path = resolve_submission_path(args.submission, loaded);
+            let platforms_opt = match resolve_requested_platforms(
+                &args.platform_list,
+                args.platforms.as_deref(),
+                loaded,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 1;
+                }
+            };
+            let locales_opt = normalize_locales(&args.locale_list, args.locales.as_deref());
+            let version_opt = non_empty(args.version);
+
+            match parse_store_docs(
+                &listing_path,
+                Some(&submission_path),
+                version_opt.as_deref(),
+                platforms_opt.as_deref(),
+            ) {
+                Ok(docs) => {
+                    let plats = platforms_opt.unwrap_or_else(|| docs.platforms.clone());
+                    let locs = locales_opt.unwrap_or_else(|| docs.locales.clone());
+                    let payload = dump_docs_json(&docs, &plats, &locs);
+                    match serde_json::to_string_pretty(&payload) {
+                        Ok(json_str) => {
+                            let _ = writeln!(out, "{json_str}");
+                            0
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "error: failed to serialize JSON: {e}");
+                            1
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
+        }
+        MetadataSubcommand::Diff(args) => {
+            run_metadata_sync_cmd(MetadataAction::Diff, args, loaded, out, err)
+        }
+        MetadataSubcommand::Sync(args) => {
+            run_metadata_sync_cmd(MetadataAction::Sync, args, loaded, out, err)
+        }
+    }
+}
+
+fn resolve_listing_path(explicit: Option<PathBuf>, loaded: Option<&LoadedConfig>) -> PathBuf {
+    non_empty_path(explicit)
+        .or_else(|| loaded.and_then(|c| c.config.store.listing.as_ref().map(|p| c.resolve_path(p))))
+        .unwrap_or_else(|| PathBuf::from("Docs/STORE-LISTING.md"))
+}
+
+fn resolve_submission_path(explicit: Option<PathBuf>, loaded: Option<&LoadedConfig>) -> PathBuf {
+    non_empty_path(explicit)
+        .or_else(|| {
+            loaded.and_then(|c| {
+                c.config
+                    .store
+                    .submission
+                    .as_ref()
+                    .map(|p| c.resolve_path(p))
+            })
+        })
+        .unwrap_or_else(|| PathBuf::from("Docs/SUBMISSION.md"))
+}
+
+fn resolve_requested_platforms(
+    platform_list: &[String],
+    platforms_str: Option<&str>,
+    loaded: Option<&LoadedConfig>,
+) -> Result<Option<Vec<String>>, MetadataError> {
+    let explicit = normalize_platforms(platform_list, platforms_str)?;
+    if explicit.is_some() {
+        return Ok(explicit);
+    }
+    if let Some(cfg) = loaded {
+        if !cfg.config.store.platforms.is_empty() {
+            return normalize_platforms(&cfg.config.store.platforms, None);
+        }
+    }
+    Ok(None)
+}
+
+fn run_metadata_sync_cmd(
+    action: MetadataAction,
+    args: MetadataSyncArgs,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let listing_path = resolve_listing_path(args.store_listing, loaded);
+    let submission_path = resolve_submission_path(args.submission, loaded);
+    let version_opt = non_empty(args.version);
+    let locales_opt = normalize_locales(&args.locale_list, args.locales.as_deref());
+    let platforms_opt =
+        match resolve_requested_platforms(&args.platform_list, args.platforms.as_deref(), loaded) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = writeln!(err, "error: {e}");
+                return 1;
+            }
+        };
+
+    let docs = match parse_store_docs(
+        &listing_path,
+        Some(&submission_path),
+        version_opt.as_deref(),
+        platforms_opt.as_deref(),
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return 1;
+        }
+    };
+
+    let app_id = non_empty(args.app_id)
+        .or_else(|| loaded.and_then(|c| c.config.app.as_ref()?.asc_app_id.clone()));
+    let Some(app_id) = app_id else {
+        let _ = writeln!(
+            err,
+            "error: Missing App Store Connect app ID: pass --app-id <id> or set ASC_APP_ID."
+        );
+        return 1;
+    };
+
+    if let Err(e) = RealHelmRunner::ensure_installed() {
+        let _ = writeln!(err, "error: {e}");
+        return 1;
+    }
+
+    let platforms = platforms_opt.unwrap_or_else(|| docs.platforms.clone());
+    let locales = locales_opt.unwrap_or_else(|| docs.locales.clone());
+    let dry_run = args.dry_run || env_truthy("DRY_RUN");
+    let check = args.check || env_truthy("CHECK");
+
+    let runner = RealHelmRunner;
+    match run_diff_or_sync(
+        action,
+        &docs,
+        &platforms,
+        &locales,
+        &app_id,
+        version_opt.as_deref(),
+        dry_run,
+        check,
+        args.strict,
+        !args.skip_assets,
+        &runner,
+        out,
+    ) {
+        Ok(code) => code,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}

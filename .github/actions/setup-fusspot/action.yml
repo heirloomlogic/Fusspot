@@ -1,0 +1,63 @@
+name: Setup Fusspot
+description: Download and verify a prebuilt fuss/fusspot binary from GitHub Releases
+
+inputs:
+  version:
+    description: Release tag to install (e.g. v0.1.0) or "latest"
+    required: false
+    default: latest
+
+runs:
+  using: composite
+  steps:
+    - name: Install fuss
+      shell: bash
+      env:
+        FUSSPOT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        os=$(uname -s)
+        arch=$(uname -m)
+        case "$os/$arch" in
+          Darwin/arm64) target="aarch64-apple-darwin" ;;
+          Linux/x86_64) target="x86_64-unknown-linux-gnu" ;;
+          *)
+            echo "::error::Unsupported runner platform: $os/$arch" >&2
+            exit 1
+            ;;
+        esac
+
+        tag="$FUSSPOT_VERSION"
+        if [ "$tag" = "latest" ]; then
+          effective=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/heirloomlogic/Fusspot/releases/latest")
+          tag="${effective##*/}"
+        fi
+
+        archive="fusspot-${tag}-${target}.tar.gz"
+        base_url="https://github.com/heirloomlogic/Fusspot/releases/download/${tag}"
+        workdir="$RUNNER_TEMP/fusspot-download"
+        install_dir="$RUNNER_TEMP/fusspot/bin"
+        mkdir -p "$workdir" "$install_dir"
+
+        curl -fsSL "${base_url}/${archive}" -o "${workdir}/${archive}"
+        curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${workdir}/SHA256SUMS.txt"
+
+        (
+          cd "$workdir"
+          grep " ${archive}\$" SHA256SUMS.txt > check.sha256
+          if [ ! -s check.sha256 ]; then
+            echo "::error::Missing checksum entry for ${archive} in SHA256SUMS.txt" >&2
+            exit 1
+          fi
+          if command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 -c check.sha256
+          else
+            sha256sum -c check.sha256
+          fi
+          tar -xzf "$archive"
+          cp "fusspot-${tag}-${target}/fuss" "$install_dir/fuss"
+          chmod 755 "$install_dir/fuss"
+          ln -sf fuss "$install_dir/fusspot"
+        )
+
+        echo "$install_dir" >> "$GITHUB_PATH"
