@@ -41,6 +41,9 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} --bin fuss
 
+      - name: Run tests
+        run: cargo test --release --locked --target ${{ matrix.target }}
+
       - name: Package tarball and checksum
         env:
           TAG: ${{ github.ref_name }}
