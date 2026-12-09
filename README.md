@@ -1,8 +1,18 @@
+<p align="center">
+  <img src=".github/Fusspot-logo@2x.png" alt="Fusspot" width="256">
+</p>
+
 # Fusspot (`fuss`)
 
 Release safeguards, App Store Connect metadata tools, and TestFlight automation for Apple-platform apps.
 
 Every time a launch or update reveals a preventable mistake — archiving with a Beta Xcode, shipping an uncompiled `.xcstrings` key, omitting a widget extension from an archive, or letting `STORE-LISTING.md` drift from App Store Connect — `Fusspot` turns the lesson into one shared check across every app repository.
+
+[![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20|%20Linux-blue.svg)](https://github.com/heirloomlogic/Fusspot/releases)
+[![CI](https://github.com/heirloomlogic/Fusspot/actions/workflows/ci.yml/badge.svg)](https://github.com/heirloomlogic/Fusspot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/heirloomlogic/Fusspot?label=Release&color=blue)](https://github.com/heirloomlogic/Fusspot/releases)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ## Install
 
