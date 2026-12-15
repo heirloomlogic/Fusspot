@@ -76,6 +76,11 @@ watch = "Apple Watch Series 11 (46mm)"
 
 [checks]
 string_catalog = "GibbousCore/Resources/Localizable.xcstrings"
+# review_prompt = true        # default true for ios/mac; set false to waive
+# redeem_code = true          # default true for ios/mac; set false to waive
+# app_source_dirs = []        # optional subdirectories to scan instead of repo root
+# review_prompt_patterns = [] # optional custom substrings/helper names
+# redeem_code_patterns = []   # optional custom substrings/helper names
 
 [store]
 listing = "Docs/STORE-LISTING.md"
@@ -137,13 +142,29 @@ Validates a `.xcstrings` catalog against `knownRegions` in `project.pbxproj`:
 - Fails on units not marked `"translated"`.
 - Fails on keys missing any language declared in `knownRegions`.
 
+### `fuss check-app`
+
+Statically inspects non-test `.swift` sources (ignoring comments, build/derived directories, and `*Tests*`) for App Store release capabilities that are enabled by default for `ios` and `mac` targets (and skipped for `watch`/`tv`-only targets):
+
+- **`review_prompt`** — Checks for HeirloomCore `ReviewPrompt` presentation wiring (`.reviewPrompt(controller:)`, `.requestReviewIfEligible(in:)`), StoreKit (`@Environment(\.requestReview)`, `AppStore.requestReview`, `SKStoreReviewController.requestReview`), or custom `[checks].review_prompt_patterns`. Referencing `ReviewPromptController`, `.reviewPromptController(_:)`, `@Environment(\.reviewPromptController)`, or `.requestReviewIfEligible()` without presentation wiring emits a warning with partial evidence.
+- **`redeem_code`** — Checks for HeirloomCore cross-platform helpers (`RedeemCodeButton(...)`, `.redeemCodeSheet(...)`, `.openRedeemCode(...)`, `RedeemCodeURL`), StoreKit iOS/visionOS APIs (`.offerCodeRedemption(`, `presentOfferCodeRedeemSheet(`, `presentCodeRedemptionSheet(`), Apple Redeem URLs (`apps.apple.com/redeem`, `freeProductCodeWizard`), or custom `[checks].redeem_code_patterns`. Targeting `mac` requires a cross-platform helper, URL path, or custom pattern (since StoreKit's redeem sheet APIs are unavailable on macOS).
+
+```sh
+fuss check-app                         # inspect repo configured by fusspot.toml (or current dir)
+fuss check-app path/to/repo            # inspect another repo directory
+fuss check-app --platform mac,ios      # override target platforms
+fuss check-app --skip-redeem-code      # skip redeem code check for this run
+```
+
+Waive intentionally in `fusspot.toml` under `[checks]` (`review_prompt = false` or `redeem_code = false`), narrow scanned folders with `app_source_dirs`, or register shared helper names with `review_prompt_patterns` / `redeem_code_patterns`.
+
 ### `fuss release` & `fuss testflight <BUILD>`
 
 Runs the full release pipeline:
 
 1. Verifies a clean git working tree (unless `--allow-dirty` or `ALLOW_DIRTY=1`).
 2. Resolves a GM Xcode via `check-xcode` and clears `DerivedData` if the Xcode build version changed.
-3. Runs configured `pre_build` commands and `check-catalog`.
+3. Runs configured `pre_build` commands, `check-catalog`, and `check-app`. Missing `review_prompt` / `redeem_code` triggers a hard warning that pauses for explicit `[y/N]` confirmation (defaulting to abort/No in non-interactive runs; pass `--allow-app-warnings` or `ALLOW_APP_WARNINGS=1` to bypass).
 4. Runs App Store Connect preflight (`ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_PATH`), verifies the target beta group is external, checks `WHAT_TO_TEST` (or inherits from the newest build), and reserves the next build number.
 5. Archives each target platform, checks `required_extensions`, checks `DTXcodeBuild` inside every archived `.app`, and verifies macOS codesign, bundle ID, Hardened Runtime, and App Sandbox.
 6. Exports/uploads via `xcodebuild -exportArchive` and waits for TestFlight processing before attaching `What to Test`, adding to the beta group, and submitting for Beta App Review.

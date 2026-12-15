@@ -1,3 +1,4 @@
+pub mod app_check;
 pub mod archive;
 pub mod asc;
 pub mod catalog;

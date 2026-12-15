@@ -3,12 +3,15 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::app_check::{self, AppCheckError, AppCheckOptions};
 use crate::archive::{
     run_release, run_testflight_only, split_platform_tokens, ReleaseOptions,
     TestFlightCommandOptions,
 };
 use crate::catalog::{self, CatalogError};
-use crate::config::{discover_config, ConfigError, LoadedConfig, CONFIG_FILENAME};
+use crate::config::{
+    discover_config, discover_config_from, ChecksConfig, ConfigError, LoadedConfig, CONFIG_FILENAME,
+};
 use crate::init::{init_repo, InitError, InitOptions};
 use crate::metadata::lint::{lint_fields, lint_markdown, print_lint_results};
 use crate::metadata::parser::{
@@ -43,6 +46,8 @@ pub enum Commands {
     CheckXcode(CheckXcodeArgs),
     /// Verify a .xcstrings catalog against project.pbxproj knownRegions
     CheckCatalog(CheckCatalogArgs),
+    /// Inspect app Swift sources for missing release safeguards (review prompt, redeem code)
+    CheckApp(CheckAppArgs),
     /// Archive, verify, upload, and distribute a release to TestFlight
     Release(ReleaseArgs),
     /// Build, install, and launch the app on macOS, a Simulator, or a paired device
@@ -190,6 +195,24 @@ pub struct CheckCatalogArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CheckAppArgs {
+    /// Repository directory to inspect (defaults to fusspot.toml root or current directory)
+    pub dir: Option<PathBuf>,
+    /// Target platforms to check (repeatable, or set PLATFORMS="mac ios")
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// Skip the in-app review request check
+    #[arg(long)]
+    pub skip_review_prompt: bool,
+    /// Skip the in-app redeem code check
+    #[arg(long)]
+    pub skip_redeem_code: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct ReleaseArgs {
     /// Target platforms (repeatable, or set PLATFORMS="mac ios")
     #[arg(long = "platform")]
@@ -203,6 +226,9 @@ pub struct ReleaseArgs {
     /// Allow archiving with a Beta Xcode (also reads ALLOW_BETA_XCODE=1)
     #[arg(long)]
     pub allow_beta_xcode: bool,
+    /// Allow releasing despite app inspection warnings without prompting (also reads ALLOW_APP_WARNINGS=1)
+    #[arg(long)]
+    pub allow_app_warnings: bool,
     /// External TestFlight beta group name (default from fusspot.toml or "Public Beta")
     #[arg(long, env = "BETA_GROUP")]
     pub beta_group: Option<String>,
@@ -407,6 +433,38 @@ pub fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 }
             };
             handle_check_catalog(args, loaded.as_ref(), out, err)
+        }
+        Commands::CheckApp(args) => {
+            let loaded = if let Some(cfg_path) = explicit_config.as_deref() {
+                match discover_config(Some(cfg_path)) {
+                    Ok(c) => c,
+                    Err(e @ ConfigError::NotFound(_)) => {
+                        let _ = writeln!(err, "error: {e}");
+                        return 2;
+                    }
+                    Err(e) => {
+                        let _ = writeln!(err, "error: {e}");
+                        return 1;
+                    }
+                }
+            } else if let Some(dir) = non_empty_path(args.dir.clone()) {
+                match discover_config_from(&dir) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = writeln!(err, "error: {e}");
+                        return 1;
+                    }
+                }
+            } else {
+                match discover_config(None) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = writeln!(err, "error: {e}");
+                        return 1;
+                    }
+                }
+            };
+            handle_check_app(args, loaded.as_ref(), out, err)
         }
         Commands::Release(args) => {
             let loaded = match require_loaded_config(explicit_config.as_deref()) {
@@ -751,6 +809,86 @@ fn handle_check_catalog(
     }
 }
 
+fn handle_check_app(
+    args: CheckAppArgs,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let repo_root = if let Some(dir) = non_empty_path(args.dir) {
+        dir
+    } else if let Some(cfg) = loaded {
+        cfg.repo_root.clone()
+    } else {
+        match std::env::current_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = writeln!(err, "error: failed to determine current directory: {e}");
+                return 1;
+            }
+        }
+    };
+
+    let mut raw_platforms = args.platform_list;
+    if let Some(p) = non_empty(args.platforms) {
+        raw_platforms.push(p);
+    }
+    let cli_platforms = split_platform_tokens(&raw_platforms);
+    let platforms = if !cli_platforms.is_empty() {
+        cli_platforms
+    } else if let Some(cfg) = loaded {
+        let active_default: Vec<String> = cfg
+            .config
+            .platforms
+            .iter()
+            .filter(|(_, p)| p.default && p.disabled_reason.is_none())
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !active_default.is_empty() {
+            active_default
+        } else {
+            cfg.config
+                .platforms
+                .iter()
+                .filter(|(_, p)| p.disabled_reason.is_none())
+                .map(|(name, _)| name.clone())
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let default_checks = ChecksConfig::default();
+    let checks = loaded.map(|c| &c.config.checks).unwrap_or(&default_checks);
+    let opts = AppCheckOptions {
+        repo_root,
+        source_dirs: checks.app_source_dirs.clone(),
+        platforms,
+        check_review_prompt: checks.review_prompt && !args.skip_review_prompt,
+        check_redeem_code: checks.redeem_code && !args.skip_redeem_code,
+        review_prompt_patterns: checks.review_prompt_patterns.clone(),
+        redeem_code_patterns: checks.redeem_code_patterns.clone(),
+    };
+
+    match app_check::check_app(&opts) {
+        Ok(report) => {
+            let _ = write!(out, "{}", report.format_summary());
+            if report.has_warnings() {
+                1
+            } else {
+                0
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            match e {
+                AppCheckError::InvalidDirectory(_) | AppCheckError::UnknownPlatform(_) => 2,
+                AppCheckError::SourceDirNotFound(_) | AppCheckError::Io { .. } => 1,
+            }
+        }
+    }
+}
+
 fn handle_release(args: ReleaseArgs, loaded: &LoadedConfig, err: &mut dyn Write) -> i32 {
     let mut raw_platforms = args.platform_list;
     if let Some(p) = non_empty(args.platforms) {
@@ -760,6 +898,7 @@ fn handle_release(args: ReleaseArgs, loaded: &LoadedConfig, err: &mut dyn Write)
         platforms: split_platform_tokens(&raw_platforms),
         allow_dirty: args.allow_dirty || env_truthy("ALLOW_DIRTY"),
         allow_beta_xcode: args.allow_beta_xcode || env_truthy("ALLOW_BETA_XCODE"),
+        allow_app_warnings: args.allow_app_warnings || env_truthy("ALLOW_APP_WARNINGS"),
         beta_group: non_empty(args.beta_group),
         what_to_test: non_empty(args.what_to_test),
         dry_run: args.dry_run || env_truthy("DRY_RUN"),
