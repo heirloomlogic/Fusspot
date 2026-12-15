@@ -1045,12 +1045,16 @@ pub fn render_fusspot_toml(detected: &DetectedProject) -> String {
             "string_catalog = {}",
             toml_quote(&format_toml_path(cat))
         );
+        let _ = writeln!(out, "# review_prompt = true");
+        let _ = writeln!(out, "# redeem_code = true");
     } else {
         let _ = writeln!(out, "# [checks]");
         let _ = writeln!(
             out,
             "# string_catalog = \"Resources/Localizable.xcstrings\""
         );
+        let _ = writeln!(out, "# review_prompt = true");
+        let _ = writeln!(out, "# redeem_code = true");
     }
 
     let store_plats: Vec<String> = detected

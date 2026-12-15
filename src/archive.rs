@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use thiserror::Error;
 
+use crate::app_check::{
+    self, confirm_hard_warning, AppCheckError, AppCheckOptions, AppCheckReport,
+};
 use crate::asc::testflight;
 use crate::asc::{AscClient, AscCredentials, AscError};
 use crate::catalog::{self, CatalogError};
@@ -25,6 +28,8 @@ pub enum ReleaseError {
     Asc(#[from] AscError),
     #[error(transparent)]
     Catalog(#[from] CatalogError),
+    #[error(transparent)]
+    AppCheck(#[from] AppCheckError),
     #[error("{0}")]
     Failed(String),
 }
@@ -34,6 +39,7 @@ pub struct ReleaseOptions {
     pub platforms: Vec<String>,
     pub allow_dirty: bool,
     pub allow_beta_xcode: bool,
+    pub allow_app_warnings: bool,
     pub beta_group: Option<String>,
     pub what_to_test: Option<String>,
     pub dry_run: bool,
@@ -185,6 +191,54 @@ pub fn run_testflight_only(
     Ok(())
 }
 
+pub fn gate_release_app_checks<R: BufRead, W1: Write, W2: Write>(
+    report: &AppCheckReport,
+    dry_run: bool,
+    allow_app_warnings: bool,
+    is_interactive: bool,
+    reader: &mut R,
+    out: &mut W1,
+    err: &mut W2,
+) -> Result<(), ReleaseError> {
+    if !report.has_warnings() {
+        let _ = writeln!(
+            out,
+            "app checks ok: scanned {} Swift file(s)",
+            report.files_scanned
+        );
+        return Ok(());
+    }
+
+    if dry_run {
+        let _ = write!(err, "{}", report.format_hard_warning());
+        let _ = writeln!(
+            err,
+            "Dry run: release would pause for confirmation [y/N] (or pass --allow-app-warnings)."
+        );
+        return Ok(());
+    }
+
+    if allow_app_warnings {
+        let _ = write!(err, "{}", report.format_hard_warning());
+        let _ = writeln!(
+            err,
+            "Proceeding because --allow-app-warnings / ALLOW_APP_WARNINGS=1 is set."
+        );
+        return Ok(());
+    }
+
+    let proceed = confirm_hard_warning(report, is_interactive, reader, err)
+        .map_err(|e| ReleaseError::Failed(format!("failed to read confirmation response: {e}")))?;
+    if proceed {
+        let _ = writeln!(err, "Proceeding with release at user's request.");
+        Ok(())
+    } else {
+        Err(ReleaseError::Failed(
+            "Release aborted after app inspection warning(s).".to_string(),
+        ))
+    }
+}
+
 pub fn run_release(loaded: &LoadedConfig, opts: ReleaseOptions) -> Result<(), ReleaseError> {
     let app = loaded.require_app()?;
     let resolved_platforms = resolve_release_platforms(&loaded.config.platforms, &opts.platforms)?;
@@ -231,6 +285,32 @@ pub fn run_release(loaded: &LoadedConfig, opts: ReleaseOptions) -> Result<(), Re
             "catalog ok: {} keys x {} languages, all translated",
             report.key_count, report.region_count
         );
+    }
+
+    let app_report = app_check::check_app(&AppCheckOptions {
+        repo_root: loaded.repo_root.clone(),
+        source_dirs: loaded.config.checks.app_source_dirs.clone(),
+        platforms: platform_names.clone(),
+        check_review_prompt: loaded.config.checks.review_prompt,
+        check_redeem_code: loaded.config.checks.redeem_code,
+        review_prompt_patterns: loaded.config.checks.review_prompt_patterns.clone(),
+        redeem_code_patterns: loaded.config.checks.redeem_code_patterns.clone(),
+    })?;
+    {
+        let stdin = std::io::stdin();
+        let is_interactive = stdin.is_terminal();
+        let mut reader = stdin.lock();
+        let mut out = std::io::stdout();
+        let mut err = std::io::stderr();
+        gate_release_app_checks(
+            &app_report,
+            opts.dry_run,
+            opts.allow_app_warnings,
+            is_interactive,
+            &mut reader,
+            &mut out,
+            &mut err,
+        )?;
     }
 
     if opts.dry_run {

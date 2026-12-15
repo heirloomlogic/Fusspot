@@ -170,11 +170,35 @@ fn default_run_test_timeout() -> u64 {
     DEFAULT_TEST_TIMEOUT_SECS
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChecksConfig {
     pub string_catalog: Option<PathBuf>,
     pub pbxproj: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub review_prompt: bool,
+    #[serde(default = "default_true")]
+    pub redeem_code: bool,
+    #[serde(default)]
+    pub app_source_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub review_prompt_patterns: Vec<String>,
+    #[serde(default)]
+    pub redeem_code_patterns: Vec<String>,
+}
+
+impl Default for ChecksConfig {
+    fn default() -> Self {
+        Self {
+            string_catalog: None,
+            pbxproj: None,
+            review_prompt: true,
+            redeem_code: true,
+            app_source_dirs: Vec::new(),
+            review_prompt_patterns: Vec::new(),
+            redeem_code_patterns: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -234,6 +258,30 @@ pub fn load_config(path: &Path) -> Result<LoadedConfig, ConfigError> {
     })
 }
 
+pub fn discover_config_from(start_dir: &Path) -> Result<Option<LoadedConfig>, ConfigError> {
+    let abs_start = if start_dir.is_absolute() {
+        start_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|source| ConfigError::Io {
+                path: PathBuf::from("."),
+                source,
+            })?
+            .join(start_dir)
+    };
+    if !abs_start.is_dir() {
+        return Ok(None);
+    }
+    let abs_start = fs::canonicalize(&abs_start).unwrap_or(abs_start);
+    for dir in abs_start.ancestors() {
+        let candidate = dir.join(CONFIG_FILENAME);
+        if candidate.is_file() {
+            return load_config(&candidate).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 pub fn discover_config(explicit: Option<&Path>) -> Result<Option<LoadedConfig>, ConfigError> {
     if let Some(path) = explicit {
         return load_config(path).map(Some);
@@ -242,13 +290,7 @@ pub fn discover_config(explicit: Option<&Path>) -> Result<Option<LoadedConfig>, 
         path: PathBuf::from("."),
         source,
     })?;
-    for dir in cwd.ancestors() {
-        let candidate = dir.join(CONFIG_FILENAME);
-        if candidate.is_file() {
-            return load_config(&candidate).map(Some);
-        }
-    }
-    Ok(None)
+    discover_config_from(&cwd)
 }
 
 pub fn read_marketing_version(repo_root: &Path, app: &AppConfig) -> Result<String, ConfigError> {
