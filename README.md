@@ -33,7 +33,7 @@ Download `fusspot-<tag>-aarch64-apple-darwin.tar.gz` or `fusspot-<tag>-x86_64-un
 ```yaml
 - uses: heirloomlogic/Fusspot/.github/actions/setup-fusspot@<commit-sha>
   with:
-    version: v0.1.0
+    version: v0.2.0
 ```
 
 ## Configuration (`fusspot.toml`)
@@ -147,7 +147,7 @@ Validates a `.xcstrings` catalog against `knownRegions` in `project.pbxproj`:
 Statically inspects non-test `.swift` sources (ignoring comments, build/derived directories, and `*Tests*`) for App Store release capabilities that are enabled by default for `ios` and `mac` targets (and skipped for `watch`/`tv`-only targets):
 
 - **`review_prompt`** — Checks for HeirloomCore `ReviewPrompt` presentation wiring (`.reviewPrompt(controller:)`, `.requestReviewIfEligible(in:)`), StoreKit (`@Environment(\.requestReview)`, `AppStore.requestReview`, `SKStoreReviewController.requestReview`), or custom `[checks].review_prompt_patterns`. Referencing `ReviewPromptController`, `.reviewPromptController(_:)`, `@Environment(\.reviewPromptController)`, or `.requestReviewIfEligible()` without presentation wiring emits a warning with partial evidence.
-- **`redeem_code`** — Checks for HeirloomCore cross-platform helpers (`RedeemCodeButton(...)`, `.redeemCodeSheet(...)`, `.openRedeemCode(...)`, `RedeemCodeURL`), StoreKit iOS/visionOS APIs (`.offerCodeRedemption(`, `presentOfferCodeRedeemSheet(`, `presentCodeRedemptionSheet(`), Apple Redeem URLs (`apps.apple.com/redeem`, `freeProductCodeWizard`), or custom `[checks].redeem_code_patterns`. Targeting `mac` requires a cross-platform helper, URL path, or custom pattern (since StoreKit's redeem sheet APIs are unavailable on macOS).
+- **`redeem_code`** — Checks for HeirloomCore cross-platform helpers (`RedeemCodeButton(...)`, `.redeemCodeSheet(...)`, `.openRedeemCode(...)`, `RedeemCodeURL`), `presentOfferCodeRedeemSheet(from:)` (macOS 15+ `NSViewController` / macOS 27+ `NSWindow` / OS 27+ `UIViewController`), StoreKit iOS/visionOS-only APIs (`.offerCodeRedemption(`, `presentOfferCodeRedeemSheet(in:`, `presentCodeRedemptionSheet(`), Apple Redeem URLs (`apps.apple.com/redeem`, `freeProductCodeWizard`), or custom `[checks].redeem_code_patterns`. Targeting `mac` requires a cross-platform helper, `presentOfferCodeRedeemSheet(from:)`, URL path, or custom pattern.
 
 ```sh
 fuss check-app                         # inspect repo configured by fusspot.toml (or current dir)

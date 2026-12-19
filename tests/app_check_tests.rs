@@ -953,9 +953,38 @@ let err = RedeemCodeError.unsupportedPlatform
         } => {
             assert!(summary.contains("macOS"), "summary: {summary}");
             assert_eq!(partial_evidence.len(), 1);
-            assert_eq!(partial_evidence[0].signal, "presentOfferCodeRedeemSheet(");
+            assert_eq!(
+                partial_evidence[0].signal,
+                "presentOfferCodeRedeemSheet(in:"
+            );
         }
         other => panic!("expected Warned with partial_evidence, got {other:?}"),
+    }
+
+    // presentOfferCodeRedeemSheet(from:) (macOS 15+ NSViewController / macOS 27+ NSWindow / OS 27+ UIViewController) passes mac and mac+ios once per line
+    let from_sheet_dir = root.join("from_sheet");
+    write_file(
+        &from_sheet_dir.join("Sources/Redeem.swift"),
+        r#"
+func redeemMac(targetWindow: NSWindow) async throws {
+    _ = try await paywall.presentOfferCodeRedeemSheet(from: targetWindow)
+    try await AppStore.presentOfferCodeRedeemSheet(from: hosting)
+}
+"#,
+    );
+    for platforms in [&["mac", "ios"][..], &["mac"][..]] {
+        let report = check_with_platforms(&from_sheet_dir, platforms);
+        match find_status(&report, "redeem_code") {
+            CheckStatus::Passed { evidence } => {
+                assert_eq!(evidence.len(), 2, "evidence: {evidence:?}");
+                assert!(evidence
+                    .iter()
+                    .all(|m| m.signal == "presentOfferCodeRedeemSheet(from:"));
+                assert_eq!(evidence[0].line, 3);
+                assert_eq!(evidence[1].line, 4);
+            }
+            other => panic!("expected Passed for {platforms:?}, got {other:?}"),
+        }
     }
 }
 
