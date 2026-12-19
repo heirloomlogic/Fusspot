@@ -700,6 +700,10 @@ pub fn check_app(opts: &AppCheckOptions) -> Result<AppCheckReport, AppCheckError
             "RedeemCodeURL",
             Regex::new(r"\bRedeemCodeURL\s*\.\s*(?:url\s*\(|baseURL\b)").expect("valid regex"),
         ),
+        (
+            "presentOfferCodeRedeemSheet(from:",
+            Regex::new(r"\bpresentOfferCodeRedeemSheet\s*\(\s*from\s*:").expect("valid regex"),
+        ),
     ];
     let redeem_ios_rules = [
         (
@@ -707,8 +711,8 @@ pub fn check_app(opts: &AppCheckOptions) -> Result<AppCheckReport, AppCheckError
             Regex::new(r"\.offerCodeRedemption\s*\(").expect("valid regex"),
         ),
         (
-            "presentOfferCodeRedeemSheet(",
-            Regex::new(r"\bpresentOfferCodeRedeemSheet\s*\(").expect("valid regex"),
+            "presentOfferCodeRedeemSheet(in:",
+            Regex::new(r"\bpresentOfferCodeRedeemSheet\s*\(\s*in\s*:").expect("valid regex"),
         ),
         (
             "presentCodeRedemptionSheet(",
@@ -857,13 +861,13 @@ pub fn check_app(opts: &AppCheckOptions) -> Result<AppCheckReport, AppCheckError
             } else if !redeem_ios_matches.is_empty() {
                 CheckStatus::Warned {
                     summary: "Found iOS-only StoreKit offer-code redemption, but no macOS Redeem Code path.".to_string(),
-                    guidance: "StoreKit's .offerCodeRedemption / presentOfferCodeRedeemSheet APIs are unavailable on macOS; use HeirloomCore's RedeemCodeButton / .redeemCodeSheet(...) / .openRedeemCode(...) / RedeemCodeURL, or open \"https://apps.apple.com/redeem\" via openURL/NSWorkspace on macOS (or add custom helpers to [checks].redeem_code_patterns, or waive with redeem_code = false).".to_string(),
+                    guidance: "StoreKit's .offerCodeRedemption and presentOfferCodeRedeemSheet(in:) APIs are unavailable on macOS; use presentOfferCodeRedeemSheet(from:) (macOS 15+ NSViewController / macOS 27+ NSWindow), HeirloomCore's RedeemCodeButton / .redeemCodeSheet(...) / .openRedeemCode(...) / RedeemCodeURL, or open \"https://apps.apple.com/redeem\" via openURL/NSWorkspace on macOS (or add custom helpers to [checks].redeem_code_patterns, or waive with redeem_code = false).".to_string(),
                     partial_evidence: redeem_ios_matches,
                 }
             } else {
                 CheckStatus::Warned {
                     summary: "No in-app Redeem Code implementation found for iOS or macOS.".to_string(),
-                    guidance: "Add HeirloomCore's RedeemCodeButton or .redeemCodeSheet(...) from StoreKitPaywall (cross-platform), or StoreKit .offerCodeRedemption(isPresented:) / presentOfferCodeRedeemSheet(in:) on iOS with \"https://apps.apple.com/redeem\" on macOS (or waive with redeem_code = false if the app has no offer codes/IAP).".to_string(),
+                    guidance: "Add HeirloomCore's RedeemCodeButton or .redeemCodeSheet(...) from StoreKitPaywall (cross-platform), presentOfferCodeRedeemSheet(from:) (macOS 15+ NSViewController / macOS 27+ NSWindow / OS 27+ UIViewController), or StoreKit .offerCodeRedemption(isPresented:) / presentOfferCodeRedeemSheet(in:) on iOS with \"https://apps.apple.com/redeem\" on macOS (or waive with redeem_code = false if the app has no offer codes/IAP).".to_string(),
                     partial_evidence: Vec::new(),
                 }
             }
