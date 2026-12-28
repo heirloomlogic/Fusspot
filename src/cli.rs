@@ -8,6 +8,16 @@ use crate::archive::{
     run_release, run_testflight_only, split_platform_tokens, ReleaseOptions,
     TestFlightCommandOptions,
 };
+use crate::asc::offer_codes::{
+    export_offer_codes, generate_offer_codes, list_offer_codes, OfferCodesExportOptions,
+    OfferCodesGenerateOptions, OfferCodesListOptions,
+};
+use crate::asc::release_version::{release_version, ReleaseVersionOptions};
+use crate::asc::submit::{
+    submit_event, submit_nomination, submit_version, SubmitEventOptions, SubmitNominationOptions,
+    SubmitVersionOptions,
+};
+use crate::asc::{AscClient, AscCredentials};
 use crate::catalog::{self, CatalogError};
 use crate::config::{
     discover_config, discover_config_from, ChecksConfig, ConfigError, LoadedConfig, CONFIG_FILENAME,
@@ -56,6 +66,12 @@ pub enum Commands {
     Test(TestArgs),
     /// Finish TestFlight distribution for a build already uploaded to App Store Connect
     Testflight(TestflightArgs),
+    /// Submit an App Store version, In-App Event, or Featuring Nomination for review via helm-asc
+    Submit(SubmitCommand),
+    /// Release version(s) in PENDING_DEVELOPER_RELEASE directly via the App Store Connect API
+    ReleaseVersion(ReleaseVersionArgs),
+    /// List, generate, or export one-time IAP offer codes via helm-asc
+    OfferCodes(OfferCodesCommand),
     /// Lint, diff, sync, or dump App Store Connect metadata docs
     Metadata(MetadataCommand),
     /// Update fuss to the latest (or specified) GitHub Release
@@ -265,6 +281,199 @@ pub struct TestflightArgs {
     /// What to Test text for TestFlight testers
     #[arg(long, env = "WHAT_TO_TEST")]
     pub what_to_test: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct SubmitCommand {
+    #[command(subcommand)]
+    pub action: SubmitSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SubmitSubcommand {
+    /// Submit one or more editable App Store versions for review
+    Version(SubmitVersionArgs),
+    /// Submit a ready In-App Event for App Review
+    Event(SubmitEventArgs),
+    /// Submit a Featuring Nomination draft
+    Nomination(SubmitNominationArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SubmitVersionArgs {
+    /// App Store Connect app ID (defaults to ASC_APP_ID or [app].asc_app_id)
+    #[arg(long, env = "ASC_APP_ID")]
+    pub app_id: Option<String>,
+    /// Target platform (mac, ios, or tv); repeatable
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// Target ASC version string (e.g. "1.2")
+    #[arg(long, env = "VERSION")]
+    pub version: Option<String>,
+    /// Optional In-App Event ID to attach to the same submission
+    #[arg(long)]
+    pub attach_event: Option<String>,
+    /// Preview submission without mutating App Store Connect (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Execute live submission (without --yes, defaults to dry-run)
+    #[arg(long)]
+    pub yes: bool,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SubmitEventArgs {
+    /// In-App Event ID
+    pub event_id: String,
+    /// App Store Connect app ID (defaults to ASC_APP_ID or [app].asc_app_id)
+    #[arg(long, env = "ASC_APP_ID")]
+    pub app_id: Option<String>,
+    /// Platform for the review submission (ios or mac; default: ios)
+    #[arg(long, default_value = "ios")]
+    pub platform: String,
+    /// Preview submission without mutating App Store Connect (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Execute live submission (without --yes, defaults to dry-run)
+    #[arg(long)]
+    pub yes: bool,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SubmitNominationArgs {
+    /// Featuring Nomination ID
+    pub nomination_id: String,
+    /// App Store Connect app ID (defaults to ASC_APP_ID or [app].asc_app_id)
+    #[arg(long, env = "ASC_APP_ID")]
+    pub app_id: Option<String>,
+    /// Preview submission without mutating App Store Connect (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Execute live submission (without --yes, defaults to dry-run)
+    #[arg(long)]
+    pub yes: bool,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ReleaseVersionArgs {
+    /// App Store Connect app ID (defaults to ASC_APP_ID or [app].asc_app_id)
+    #[arg(long, env = "ASC_APP_ID")]
+    pub app_id: Option<String>,
+    /// Target platform (mac, ios, or tv); repeatable
+    #[arg(long = "platform")]
+    pub platform_list: Vec<String>,
+    /// Space- or comma-separated platforms (e.g. "mac ios")
+    #[arg(long, env = "PLATFORMS")]
+    pub platforms: Option<String>,
+    /// Target ASC version string (e.g. "1.2")
+    #[arg(long, env = "VERSION")]
+    pub version: Option<String>,
+    /// Preview release request without mutating App Store Connect (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Execute live release request (without --yes, defaults to dry-run)
+    #[arg(long)]
+    pub yes: bool,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct OfferCodesCommand {
+    #[command(subcommand)]
+    pub action: OfferCodesSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OfferCodesSubcommand {
+    /// List offer code configurations for an in-app purchase
+    List(OfferCodesListArgs),
+    /// Generate one-time offer codes (and optionally export CSV)
+    Generate(OfferCodesGenerateArgs),
+    /// Export an existing one-time code batch to CSV
+    Export(OfferCodesExportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct OfferCodesListArgs {
+    /// App Store Connect app ID (defaults to ASC_APP_ID or [app].asc_app_id)
+    #[arg(long, env = "ASC_APP_ID")]
+    pub app_id: Option<String>,
+    /// In-App Purchase ID (auto-selected when the app has exactly one IAP)
+    #[arg(long)]
+    pub iap_id: Option<String>,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct OfferCodesGenerateArgs {
+    /// In-App Purchase ID
+    #[arg(long)]
+    pub iap_id: String,
+    /// Offer code configuration ID
+    #[arg(long)]
+    pub offer_code_id: String,
+    /// Number of one-time codes to generate
+    #[arg(long)]
+    pub count: u32,
+    /// Expiration date (YYYY-MM-DD)
+    #[arg(long)]
+    pub expiration_date: String,
+    /// Environment: production or sandbox (default: production)
+    #[arg(long, default_value = "production")]
+    pub environment: String,
+    /// Optional CSV output path to export generated codes immediately
+    #[arg(long)]
+    pub export_csv: Option<PathBuf>,
+    /// Include Apple redeem links in exported CSV
+    #[arg(long)]
+    pub include_redeem_links: bool,
+    /// Preview generation without mutating App Store Connect (also reads DRY_RUN=1)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Execute live code generation (without --yes, defaults to dry-run)
+    #[arg(long)]
+    pub yes: bool,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct OfferCodesExportArgs {
+    /// In-App Purchase ID
+    #[arg(long)]
+    pub iap_id: String,
+    /// Offer code configuration ID
+    #[arg(long)]
+    pub offer_code_id: String,
+    /// One-time code batch ID
+    #[arg(long)]
+    pub batch_id: String,
+    /// Output CSV file path
+    #[arg(long)]
+    pub path: PathBuf,
+    /// Include Apple redeem links in exported CSV
+    #[arg(long)]
+    pub include_redeem_links: bool,
+    /// Emit structured JSON output
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -505,6 +714,36 @@ pub fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 }
             };
             handle_testflight(args, &loaded, err)
+        }
+        Commands::Submit(cmd) => {
+            let loaded = match discover_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 1;
+                }
+            };
+            handle_submit(cmd, loaded.as_ref(), out, err)
+        }
+        Commands::ReleaseVersion(args) => {
+            let loaded = match discover_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 1;
+                }
+            };
+            handle_release_version(args, loaded.as_ref(), out, err)
+        }
+        Commands::OfferCodes(cmd) => {
+            let loaded = match discover_config(explicit_config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 1;
+                }
+            };
+            handle_offer_codes(cmd, loaded.as_ref(), out, err)
         }
         Commands::Metadata(cmd) => {
             let loaded = match discover_config(explicit_config.as_deref()) {
@@ -981,6 +1220,243 @@ fn handle_testflight(args: TestflightArgs, loaded: &LoadedConfig, err: &mut dyn 
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
             1
+        }
+    }
+}
+
+fn resolve_app_id(
+    explicit: Option<String>,
+    loaded: Option<&LoadedConfig>,
+) -> Result<String, String> {
+    non_empty(explicit)
+        .or_else(|| loaded.and_then(|c| c.config.app.as_ref()?.asc_app_id.clone()))
+        .ok_or_else(|| {
+            "Missing App Store Connect app ID: pass --app-id <id> or set ASC_APP_ID.".to_string()
+        })
+}
+
+fn handle_submit(
+    cmd: SubmitCommand,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    if let Err(e) = RealHelmRunner::ensure_installed() {
+        let _ = writeln!(err, "error: {e}");
+        return 1;
+    }
+    let runner = RealHelmRunner;
+
+    match cmd.action {
+        SubmitSubcommand::Version(args) => {
+            let app_id = match resolve_app_id(args.app_id, loaded) {
+                Ok(id) => id,
+                Err(msg) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return 2;
+                }
+            };
+            let platforms_opt = match resolve_requested_platforms(
+                &args.platform_list,
+                args.platforms.as_deref(),
+                loaded,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 2;
+                }
+            };
+            let platforms =
+                platforms_opt.unwrap_or_else(|| vec!["mac".to_string(), "ios".to_string()]);
+            let opts = SubmitVersionOptions {
+                app_id,
+                platforms,
+                version: non_empty(args.version),
+                attach_event: non_empty(args.attach_event),
+                dry_run: args.dry_run || env_truthy("DRY_RUN"),
+                yes: args.yes,
+                json: args.json,
+            };
+            match submit_version(&opts, &runner, out) {
+                Ok(code) => code,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
+        }
+        SubmitSubcommand::Event(args) => {
+            let app_id = match resolve_app_id(args.app_id, loaded) {
+                Ok(id) => id,
+                Err(msg) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return 2;
+                }
+            };
+            let platform_list = vec![args.platform];
+            let norm = match normalize_platforms(&platform_list, None) {
+                Ok(Some(v)) => v[0].clone(),
+                Ok(None) => "ios".to_string(),
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    return 2;
+                }
+            };
+            let opts = SubmitEventOptions {
+                app_id,
+                event_id: args.event_id,
+                platform: norm,
+                dry_run: args.dry_run || env_truthy("DRY_RUN"),
+                yes: args.yes,
+                json: args.json,
+            };
+            match submit_event(&opts, &runner, out) {
+                Ok(code) => code,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
+        }
+        SubmitSubcommand::Nomination(args) => {
+            let app_id = match resolve_app_id(args.app_id, loaded) {
+                Ok(id) => id,
+                Err(msg) => {
+                    let _ = writeln!(err, "error: {msg}");
+                    return 2;
+                }
+            };
+            let opts = SubmitNominationOptions {
+                app_id,
+                nomination_id: args.nomination_id,
+                dry_run: args.dry_run || env_truthy("DRY_RUN"),
+                yes: args.yes,
+                json: args.json,
+            };
+            match submit_nomination(&opts, &runner, out) {
+                Ok(code) => code,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn handle_release_version(
+    args: ReleaseVersionArgs,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let app_id = match resolve_app_id(args.app_id, loaded) {
+        Ok(id) => id,
+        Err(msg) => {
+            let _ = writeln!(err, "error: {msg}");
+            return 2;
+        }
+    };
+    let platforms_opt =
+        match resolve_requested_platforms(&args.platform_list, args.platforms.as_deref(), loaded) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = writeln!(err, "error: {e}");
+                return 2;
+            }
+        };
+    let creds = match AscCredentials::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return 1;
+        }
+    };
+    let client = AscClient::new(creds);
+    let opts = ReleaseVersionOptions {
+        app_id,
+        platforms: platforms_opt.unwrap_or_default(),
+        version: non_empty(args.version),
+        dry_run: args.dry_run || env_truthy("DRY_RUN"),
+        yes: args.yes,
+        json: args.json,
+    };
+    match release_version(&opts, &client, out) {
+        Ok(code) => code,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_offer_codes(
+    cmd: OfferCodesCommand,
+    loaded: Option<&LoadedConfig>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    if let Err(e) = RealHelmRunner::ensure_installed() {
+        let _ = writeln!(err, "error: {e}");
+        return 1;
+    }
+    let runner = RealHelmRunner;
+
+    match cmd.action {
+        OfferCodesSubcommand::List(args) => {
+            let app_id = non_empty(args.app_id)
+                .or_else(|| loaded.and_then(|c| c.config.app.as_ref()?.asc_app_id.clone()));
+            let opts = OfferCodesListOptions {
+                app_id,
+                iap_id: non_empty(args.iap_id),
+                json: args.json,
+            };
+            match list_offer_codes(&opts, &runner, out) {
+                Ok(code) => code,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
+        }
+        OfferCodesSubcommand::Generate(args) => {
+            let opts = OfferCodesGenerateOptions {
+                iap_id: args.iap_id,
+                offer_code_id: args.offer_code_id,
+                count: args.count,
+                expiration_date: args.expiration_date,
+                environment: args.environment,
+                export_csv: args.export_csv,
+                include_redeem_links: args.include_redeem_links,
+                dry_run: args.dry_run || env_truthy("DRY_RUN"),
+                yes: args.yes,
+                json: args.json,
+            };
+            match generate_offer_codes(&opts, &runner, out) {
+                Ok(code) => code,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
+        }
+        OfferCodesSubcommand::Export(args) => {
+            let opts = OfferCodesExportOptions {
+                iap_id: args.iap_id,
+                offer_code_id: args.offer_code_id,
+                batch_id: args.batch_id,
+                path: args.path,
+                include_redeem_links: args.include_redeem_links,
+                json: args.json,
+            };
+            match export_offer_codes(&opts, &runner, out) {
+                Ok(code) => code,
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    1
+                }
+            }
         }
     }
 }

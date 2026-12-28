@@ -9,6 +9,9 @@ use p256::pkcs8::DecodePrivateKey;
 use serde_json::{json, Value};
 use thiserror::Error;
 
+pub mod offer_codes;
+pub mod release_version;
+pub mod submit;
 pub mod testflight;
 
 pub const DEFAULT_API_BASE: &str = "https://api.appstoreconnect.apple.com";

@@ -154,6 +154,7 @@ pub struct ParsedStoreDocs {
     pub locales: Vec<String>,
     pub entries: BTreeMap<(String, String), LocaleMetadata>,
     pub whats_new_versions: BTreeMap<String, String>,
+    pub review_notes: BTreeMap<String, String>,
 }
 
 pub fn normalize_heading_key(heading: &str) -> String {
@@ -550,6 +551,70 @@ fn resolve_description(
     Ok(String::new())
 }
 
+fn extract_first_fenced_block(body: &str) -> Option<String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim().starts_with("```") {
+            let mut buf = Vec::new();
+            i += 1;
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                buf.push(lines[i]);
+                i += 1;
+            }
+            let text = buf.join("\n").trim().to_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn parse_review_notes(submission_md: &str, platforms: &[String]) -> BTreeMap<String, String> {
+    let sections = split_headings(submission_md, 2);
+    let review_body = sections
+        .into_iter()
+        .find(|(h, _)| {
+            let low = h.to_ascii_lowercase();
+            low.contains("app review notes") || low.contains("reviewer notes")
+        })
+        .map(|(_, b)| b)
+        .unwrap_or_default();
+
+    if review_body.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let platform_set: HashSet<&str> = platforms.iter().map(String::as_str).collect();
+    let mut notes = BTreeMap::new();
+
+    for (heading, body) in split_headings(&review_body, 3) {
+        let low = heading.to_ascii_lowercase();
+        let platform = if low.contains("watch") {
+            continue;
+        } else if low.contains("macos") || low.starts_with("mac ") || low == "mac" {
+            "mac"
+        } else if low.contains("ios") || low.contains("ipados") || low.contains("iphone") {
+            "ios"
+        } else if low.contains("tvos") || low.starts_with("tv ") || low == "tv" {
+            "tv"
+        } else {
+            continue;
+        };
+
+        if !platform_set.contains(platform) || notes.contains_key(platform) {
+            continue;
+        }
+        if let Some(block) = extract_first_fenced_block(&body) {
+            notes.insert(platform.to_string(), block);
+        }
+    }
+
+    notes
+}
+
 pub fn parse_whats_new(
     submission_md: &str,
     target_version: Option<&str>,
@@ -714,14 +779,16 @@ pub fn parse_store_docs(
         None => detect_platforms(&top_map, &en_kw_blocks, &en_promo_blocks, &table_meta),
     };
 
-    let (whats_new_notes, whats_new_versions) = match submission_path {
+    let (whats_new_notes, whats_new_versions, review_notes) = match submission_path {
         Some(sub_path) if sub_path.is_file() => {
             let sub_md = fs::read_to_string(sub_path).map_err(|e| {
                 MetadataError::Validation(format!("failed to read {}: {e}", sub_path.display()))
             })?;
-            parse_whats_new(&sub_md, target_version, &resolved_platforms)
+            let (wn, wn_vers) = parse_whats_new(&sub_md, target_version, &resolved_platforms);
+            let rn = parse_review_notes(&sub_md, &resolved_platforms);
+            (wn, wn_vers, rn)
         }
-        _ => (BTreeMap::new(), BTreeMap::new()),
+        _ => (BTreeMap::new(), BTreeMap::new(), BTreeMap::new()),
     };
 
     let mut entries = BTreeMap::new();
@@ -866,5 +933,6 @@ pub fn parse_store_docs(
         locales,
         entries,
         whats_new_versions,
+        review_notes,
     })
 }
