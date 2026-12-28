@@ -73,7 +73,10 @@ fn find_draft_submission_id(
 fn extract_submission_id(val: &Value) -> Option<String> {
     val.get("submissionID")
         .or_else(|| val.get("id"))
-        .or_else(|| val.get("submission").and_then(|s| s.get("submissionID").or_else(|| s.get("id"))))
+        .or_else(|| {
+            val.get("submission")
+                .and_then(|s| s.get("submissionID").or_else(|| s.get("id")))
+        })
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -137,7 +140,11 @@ pub fn submit_version(
 
         let detail = helm_json(
             runner,
-            &["version".to_string(), ver_id.to_string(), "show".to_string()],
+            &[
+                "version".to_string(),
+                ver_id.to_string(),
+                "show".to_string(),
+            ],
         )?;
         let active_build_id = detail
             .get("activeBuildID")
@@ -168,7 +175,9 @@ pub fn submit_version(
             "helm-asc submission <SUB_ID> add-version --version {ver_id} --yes"
         ));
         if let Some(ref ev) = opts.attach_event {
-            planned_steps.push(format!("helm-asc submission <SUB_ID> add-event --event {ev}"));
+            planned_steps.push(format!(
+                "helm-asc submission <SUB_ID> add-event --event {ev}"
+            ));
         }
         planned_steps.push("helm-asc submission <SUB_ID> submit --yes".to_string());
 
@@ -264,7 +273,11 @@ pub fn submit_version(
             "dryRun": !is_live,
             "versions": results,
         });
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
     } else {
         for r in &results {
             let plat = r["platform"].as_str().unwrap_or("?");
@@ -293,7 +306,10 @@ pub fn submit_version(
             }
         }
         if !is_live {
-            let _ = writeln!(out, "\nRe-run with --yes (and without --dry-run) to submit.");
+            let _ = writeln!(
+                out,
+                "\nRe-run with --yes (and without --dry-run) to submit."
+            );
         }
     }
 
@@ -353,7 +369,11 @@ pub fn submit_event(
                 "dryRun": !is_live,
                 "submitted": false,
             });
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
         } else {
             let _ = writeln!(
                 out,
@@ -390,7 +410,11 @@ pub fn submit_event(
                 "submitted": false,
                 "plannedSteps": planned_steps,
             });
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
         } else {
             let _ = writeln!(
                 out,
@@ -401,7 +425,10 @@ pub fn submit_event(
             for step in &planned_steps {
                 let _ = writeln!(out, "  - {step}");
             }
-            let _ = writeln!(out, "\nRe-run with --yes (and without --dry-run) to submit.");
+            let _ = writeln!(
+                out,
+                "\nRe-run with --yes (and without --dry-run) to submit."
+            );
         }
         return Ok(0);
     }
@@ -454,7 +481,11 @@ pub fn submit_event(
             "dryRun": false,
             "submitted": true,
         });
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
     } else {
         let _ = writeln!(
             out,
@@ -490,7 +521,11 @@ pub fn submit_nomination(
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string())
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -526,7 +561,11 @@ pub fn submit_nomination(
                 "dryRun": !is_live,
                 "submitted": false,
             });
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
         } else {
             let _ = writeln!(
                 out,
@@ -563,7 +602,11 @@ pub fn submit_nomination(
                 "submitted": false,
                 "helmPreview": dry_res,
             });
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
         } else {
             let _ = writeln!(
                 out,
@@ -575,7 +618,10 @@ pub fn submit_nomination(
                 "  - helm-asc nominations submit --app-id {} --id {} --yes",
                 opts.app_id, opts.nomination_id
             );
-            let _ = writeln!(out, "\nRe-run with --yes (and without --dry-run) to submit.");
+            let _ = writeln!(
+                out,
+                "\nRe-run with --yes (and without --dry-run) to submit."
+            );
         }
         return Ok(0);
     }
@@ -604,7 +650,11 @@ pub fn submit_nomination(
             "submitted": true,
             "result": live_res,
         });
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
     } else {
         let _ = writeln!(
             out,

@@ -71,7 +71,12 @@ pub fn release_version(
                 continue;
             }
         }
-        matched.push((id.to_string(), plat.to_string(), ver_str.to_string(), state.to_string()));
+        matched.push((
+            id.to_string(),
+            plat.to_string(),
+            ver_str.to_string(),
+            state.to_string(),
+        ));
     }
 
     let pending: Vec<&(String, String, String, String)> = matched
@@ -119,10 +124,18 @@ pub fn release_version(
                 "pendingCount": pending.len(),
                 "versions": versions_json,
             });
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&out_val).unwrap_or_default());
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&out_val).unwrap_or_default()
+            );
         } else {
             if matched.is_empty() {
-                let _ = writeln!(out, "No matching App Store versions found for app {}.", opts.app_id);
+                let _ = writeln!(
+                    out,
+                    "No matching App Store versions found for app {}.",
+                    opts.app_id
+                );
             } else {
                 for (id, plat, ver, state) in &matched {
                     if state == "PENDING_DEVELOPER_RELEASE" {
@@ -139,7 +152,10 @@ pub fn release_version(
                 }
             }
             if !pending.is_empty() {
-                let _ = writeln!(out, "\nRe-run with --yes (and without --dry-run) to release.");
+                let _ = writeln!(
+                    out,
+                    "\nRe-run with --yes (and without --dry-run) to release."
+                );
             }
         }
         return Ok(0);
@@ -175,7 +191,12 @@ pub fn release_version(
                 }
             }
         });
-        let created = client.call("POST", "/v1/appStoreVersionReleaseRequests", Some(&body), &[])?;
+        let created = client.call(
+            "POST",
+            "/v1/appStoreVersionReleaseRequests",
+            Some(&body),
+            &[],
+        )?;
         let req_id = created
             .as_ref()
             .and_then(|v| v.get("data"))
@@ -198,7 +219,11 @@ pub fn release_version(
             "dryRun": false,
             "released": released,
         });
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&out_val).unwrap_or_default());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&out_val).unwrap_or_default()
+        );
     } else {
         for r in &released {
             let plat = r["platform"].as_str().unwrap_or("?");

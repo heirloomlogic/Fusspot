@@ -1224,7 +1224,10 @@ fn handle_testflight(args: TestflightArgs, loaded: &LoadedConfig, err: &mut dyn 
     }
 }
 
-fn resolve_app_id(explicit: Option<String>, loaded: Option<&LoadedConfig>) -> Result<String, String> {
+fn resolve_app_id(
+    explicit: Option<String>,
+    loaded: Option<&LoadedConfig>,
+) -> Result<String, String> {
     non_empty(explicit)
         .or_else(|| loaded.and_then(|c| c.config.app.as_ref()?.asc_app_id.clone()))
         .ok_or_else(|| {
@@ -1264,7 +1267,8 @@ fn handle_submit(
                     return 2;
                 }
             };
-            let platforms = platforms_opt.unwrap_or_else(|| vec!["mac".to_string(), "ios".to_string()]);
+            let platforms =
+                platforms_opt.unwrap_or_else(|| vec!["mac".to_string(), "ios".to_string()]);
             let opts = SubmitVersionOptions {
                 app_id,
                 platforms,
@@ -1354,17 +1358,14 @@ fn handle_release_version(
             return 2;
         }
     };
-    let platforms_opt = match resolve_requested_platforms(
-        &args.platform_list,
-        args.platforms.as_deref(),
-        loaded,
-    ) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = writeln!(err, "error: {e}");
-            return 2;
-        }
-    };
+    let platforms_opt =
+        match resolve_requested_platforms(&args.platform_list, args.platforms.as_deref(), loaded) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = writeln!(err, "error: {e}");
+                return 2;
+            }
+        };
     let creds = match AscCredentials::from_env() {
         Ok(c) => c,
         Err(e) => {

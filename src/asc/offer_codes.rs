@@ -229,7 +229,11 @@ pub fn generate_offer_codes(
                 "generated": false,
                 "helmPreview": dry_res,
             });
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
         } else {
             let _ = writeln!(
                 out,
@@ -244,7 +248,10 @@ pub fn generate_offer_codes(
                     opts.include_redeem_links
                 );
             }
-            let _ = writeln!(out, "\nRe-run with --yes (and without --dry-run) to generate.");
+            let _ = writeln!(
+                out,
+                "\nRe-run with --yes (and without --dry-run) to generate."
+            );
         }
         return Ok(0);
     }
@@ -293,7 +300,11 @@ pub fn generate_offer_codes(
             "generated": true,
             "result": live_res,
         });
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
     } else {
         let _ = writeln!(
             out,
@@ -331,7 +342,11 @@ pub fn export_offer_codes(
     }
     let res = helm_json(runner, &args)?;
     if opts.json {
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&res).unwrap_or_default()
+        );
     } else {
         let _ = writeln!(
             out,

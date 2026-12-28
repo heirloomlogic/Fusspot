@@ -932,8 +932,13 @@ Desired macOS review notes.
     )
     .unwrap();
 
-    let docs = parse_store_docs(&listing_path, Some(&sub_path), Some("1.2"), Some(&["mac".into()]))
-        .unwrap();
+    let docs = parse_store_docs(
+        &listing_path,
+        Some(&sub_path),
+        Some("1.2"),
+        Some(&["mac".into()]),
+    )
+    .unwrap();
     assert_eq!(
         docs.review_notes.get("mac").map(String::as_str),
         Some("Desired macOS review notes.")
@@ -985,7 +990,9 @@ Desired macOS review notes.
     )
     .unwrap();
     assert_eq!(code, 0);
-    assert!(String::from_utf8(out).unwrap().contains("OK review-info notes (in sync, 27 chars)"));
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("OK review-info notes (in sync, 27 chars)"));
 
     // 2. Drift dry-run does NOT call update
     let dry_runner = FakeHelm(|cmd: &[String]| {
@@ -1086,5 +1093,7 @@ Desired macOS review notes.
     )
     .unwrap();
     assert_eq!(code, 0);
-    assert!(String::from_utf8(out).unwrap().contains("SYNCED review-info notes"));
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("SYNCED review-info notes"));
 }

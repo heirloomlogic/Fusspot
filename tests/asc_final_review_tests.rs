@@ -72,10 +72,11 @@ where
         body: Option<&Value>,
         params: &[(&str, &str)],
     ) -> Result<Option<Value>, AscError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((method.to_string(), path_or_url.to_string(), body.cloned()));
+        self.calls.lock().unwrap().push((
+            method.to_string(),
+            path_or_url.to_string(),
+            body.cloned(),
+        ));
         (self.handler)(method, path_or_url, body, params)
     }
 }
@@ -95,15 +96,9 @@ fn submit_version_dry_run_and_live() {
                 "releaseType": "MANUAL"
             })
             .to_string()),
-            [
-                "apps",
-                "6781829739",
-                "submissions",
-                "--platform",
-                "macOS",
-                "--state",
-                "readyForReview",
-            ] => Ok(json!([]).to_string()),
+            ["apps", "6781829739", "submissions", "--platform", "macOS", "--state", "readyForReview"] => {
+                Ok(json!([]).to_string())
+            }
             ["apps", "6781829739", "submissions", "create", "--platform", "macOS"] => {
                 Ok(json!({"submissionID": "sub-123"}).to_string())
             }
@@ -113,7 +108,9 @@ fn submit_version_dry_run_and_live() {
             ["submission", "sub-123", "add-event", "--event", "ev-1"] => {
                 Ok(json!({"ok": true}).to_string())
             }
-            ["submission", "sub-123", "submit", "--yes"] => Ok(json!({"state": "WAITING"}).to_string()),
+            ["submission", "sub-123", "submit", "--yes"] => {
+                Ok(json!({"state": "WAITING"}).to_string())
+            }
             _ => panic!("unexpected helm call: {refs:?}"),
         }
     });
@@ -310,38 +307,42 @@ fn submit_nomination_checks_issues_and_dry_runs() {
 
 #[test]
 fn release_version_dry_run_reports_non_pending_and_live_posts_release_request() {
-    let client = MockAsc::new(|method: &str, path: &str, body: Option<&Value>, _params: &[(&str, &str)]| match (method, path) {
-        ("GET", "/v1/apps/6781829739/appStoreVersions") => Ok(Some(json!({
-            "data": [
-                {
-                    "id": "ver-mac",
-                    "attributes": {
-                        "platform": "MAC_OS",
-                        "versionString": "1.2",
-                        "appStoreState": "PENDING_DEVELOPER_RELEASE"
+    let client = MockAsc::new(
+        |method: &str, path: &str, body: Option<&Value>, _params: &[(&str, &str)]| match (
+            method, path,
+        ) {
+            ("GET", "/v1/apps/6781829739/appStoreVersions") => Ok(Some(json!({
+                "data": [
+                    {
+                        "id": "ver-mac",
+                        "attributes": {
+                            "platform": "MAC_OS",
+                            "versionString": "1.2",
+                            "appStoreState": "PENDING_DEVELOPER_RELEASE"
+                        }
+                    },
+                    {
+                        "id": "ver-ios",
+                        "attributes": {
+                            "platform": "IOS",
+                            "versionString": "1.2",
+                            "appStoreState": "PREPARE_FOR_SUBMISSION"
+                        }
                     }
-                },
-                {
-                    "id": "ver-ios",
-                    "attributes": {
-                        "platform": "IOS",
-                        "versionString": "1.2",
-                        "appStoreState": "PREPARE_FOR_SUBMISSION"
-                    }
-                }
-            ]
-        }))),
-        ("POST", "/v1/appStoreVersionReleaseRequests") => {
-            let b = body.expect("body required");
-            assert_eq!(b["data"]["type"], "appStoreVersionReleaseRequests");
-            assert_eq!(
-                b["data"]["relationships"]["appStoreVersion"]["data"]["id"],
-                "ver-mac"
-            );
-            Ok(Some(json!({"data": {"id": "rel-req-1"}})))
-        }
-        _ => panic!("unexpected ASC call: {method} {path}"),
-    });
+                ]
+            }))),
+            ("POST", "/v1/appStoreVersionReleaseRequests") => {
+                let b = body.expect("body required");
+                assert_eq!(b["data"]["type"], "appStoreVersionReleaseRequests");
+                assert_eq!(
+                    b["data"]["relationships"]["appStoreVersion"]["data"]["id"],
+                    "ver-mac"
+                );
+                Ok(Some(json!({"data": {"id": "rel-req-1"}})))
+            }
+            _ => panic!("unexpected ASC call: {method} {path}"),
+        },
+    );
 
     let mut dry_out = Vec::new();
     let dry_code = release_version(
@@ -406,49 +407,15 @@ fn offer_codes_list_generate_and_export() {
                 ]
             })
             .to_string()),
-            [
-                "inAppPurchase",
-                "6840493087",
-                "offers",
-                "offer-code",
-                "oc-1",
-                "create-one-time-code",
-                "--number-of-codes",
-                "25",
-                "--expiration-date",
-                "2027-03-15",
-                "--environment",
-                "production",
-                "--dry-run",
-            ] => Ok(json!({"dryRun": true}).to_string()),
-            [
-                "inAppPurchase",
-                "6840493087",
-                "offers",
-                "offer-code",
-                "oc-1",
-                "create-one-time-code",
-                "--number-of-codes",
-                "25",
-                "--expiration-date",
-                "2027-03-15",
-                "--environment",
-                "production",
-                "--yes",
-            ] => Ok(json!({"batch": {"id": "batch-9"}}).to_string()),
-            [
-                "inAppPurchase",
-                "6840493087",
-                "offers",
-                "offer-code",
-                "oc-1",
-                "export-one-time-codes",
-                "--batch-id",
-                "batch-9",
-                "--path",
-                "/tmp/codes.csv",
-                "--include-redeem-links",
-            ] => Ok(json!({"exported": true}).to_string()),
+            ["inAppPurchase", "6840493087", "offers", "offer-code", "oc-1", "create-one-time-code", "--number-of-codes", "25", "--expiration-date", "2027-03-15", "--environment", "production", "--dry-run"] => {
+                Ok(json!({"dryRun": true}).to_string())
+            }
+            ["inAppPurchase", "6840493087", "offers", "offer-code", "oc-1", "create-one-time-code", "--number-of-codes", "25", "--expiration-date", "2027-03-15", "--environment", "production", "--yes"] => {
+                Ok(json!({"batch": {"id": "batch-9"}}).to_string())
+            }
+            ["inAppPurchase", "6840493087", "offers", "offer-code", "oc-1", "export-one-time-codes", "--batch-id", "batch-9", "--path", "/tmp/codes.csv", "--include-redeem-links"] => {
+                Ok(json!({"exported": true}).to_string())
+            }
             _ => panic!("unexpected call: {refs:?}"),
         }
     });
@@ -465,7 +432,9 @@ fn offer_codes_list_generate_and_export() {
     )
     .unwrap();
     assert_eq!(code, 0);
-    assert!(String::from_utf8(list_out).unwrap().contains("Gibbous Launch"));
+    assert!(String::from_utf8(list_out)
+        .unwrap()
+        .contains("Gibbous Launch"));
 
     let mut dry_out = Vec::new();
     let dry_code = generate_offer_codes(
@@ -486,7 +455,10 @@ fn offer_codes_list_generate_and_export() {
     )
     .unwrap();
     assert_eq!(dry_code, 0);
-    assert_eq!(serde_json::from_slice::<Value>(&dry_out).unwrap()["generated"], false);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&dry_out).unwrap()["generated"],
+        false
+    );
 
     let mut live_out = Vec::new();
     let live_code = generate_offer_codes(
