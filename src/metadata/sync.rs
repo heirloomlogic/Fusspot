@@ -619,6 +619,59 @@ pub fn run_diff_or_sync(
             }
         }
 
+        if let Some(desired_notes) = docs.review_notes.get(platform) {
+            let desired_norm = normalize_value(Some(desired_notes));
+            let live_info = helm_json(
+                runner,
+                &[
+                    "version".to_string(),
+                    ver_id.to_string(),
+                    "review-info".to_string(),
+                ],
+            )?;
+            let live_notes = live_info
+                .get("reviewDetail")
+                .and_then(|d| d.get("notes"))
+                .and_then(|n| n.as_str());
+            let live_norm = normalize_value(live_notes);
+
+            if live_norm == desired_norm {
+                let _ = writeln!(
+                    out,
+                    "  OK review-info notes (in sync, {} chars)",
+                    desired_norm.chars().count()
+                );
+            } else {
+                has_drift = true;
+                let _ = writeln!(out, "  UPDATE review-info notes:");
+                for line in format_diff("reviewNotes", &live_norm, &desired_norm) {
+                    let _ = writeln!(out, "{line}");
+                }
+                if action == MetadataAction::Sync {
+                    if dry_run {
+                        let _ = writeln!(
+                            out,
+                            "    DRY-RUN: helm-asc version {ver_id} review-info update --notes <{} chars>",
+                            desired_norm.chars().count()
+                        );
+                    } else if is_editable {
+                        helm_json(
+                            runner,
+                            &[
+                                "version".to_string(),
+                                ver_id.to_string(),
+                                "review-info".to_string(),
+                                "update".to_string(),
+                                "--notes".to_string(),
+                                desired_notes.clone(),
+                            ],
+                        )?;
+                        let _ = writeln!(out, "    SYNCED review-info notes");
+                    }
+                }
+            }
+        }
+
         if action == MetadataAction::Diff && check_assets {
             let (a_err, a_warn) = audit_asc_assets_and_readiness(
                 runner,
@@ -681,10 +734,16 @@ pub fn dump_docs_json(docs: &ParsedStoreDocs, platforms: &[String], locales: &[S
         wn_map.insert(k.clone(), Value::String(v.clone()));
     }
 
+    let mut rn_map = Map::new();
+    for (k, v) in &docs.review_notes {
+        rn_map.insert(k.clone(), Value::String(v.clone()));
+    }
+
     serde_json::json!({
         "platforms": platforms,
         "locales": locales,
         "whatsNewVersions": wn_map,
+        "reviewNotes": rn_map,
         "entries": entries_map,
     })
 }

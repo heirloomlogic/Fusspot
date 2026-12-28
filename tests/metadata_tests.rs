@@ -844,3 +844,247 @@ fn lint_handles_cjk_unicode_char_counts_and_duplicates() {
         res.warnings
     );
 }
+
+#[test]
+fn parse_review_notes_extracts_mac_and_ios_and_skips_watch_and_prose() {
+    let submission = r#"# Submitting Sample
+
+## 6. App Review notes
+
+Intro paragraph.
+
+### macOS reviewer notes
+
+```
+Mac review notes line 1.
+Mac review notes line 2.
+```
+
+### iOS reviewer notes
+
+```
+iOS review notes body.
+```
+
+### watchOS reviewer notes
+
+```
+Watch standalone notes.
+```
+
+### Holding one platform while the other is live
+
+Prose only with no code fence.
+"#;
+
+    let parsed = fusspot::metadata::parser::parse_review_notes(
+        submission,
+        &["mac".to_string(), "ios".to_string()],
+    );
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(
+        parsed.get("mac").map(String::as_str),
+        Some("Mac review notes line 1.\nMac review notes line 2.")
+    );
+    assert_eq!(
+        parsed.get("ios").map(String::as_str),
+        Some("iOS review notes body.")
+    );
+    assert!(!parsed.contains_key("watch"));
+}
+
+#[test]
+fn diff_and_sync_review_notes_detects_drift_dry_run_and_live_update() {
+    let tmp = TempDir::new().unwrap();
+    let listing_path = tmp.path().join("STORE-LISTING.md");
+    let sub_path = tmp.path().join("SUBMISSION.md");
+    fs::write(
+        &listing_path,
+        r#"# Listing
+## Name
+```text
+Sample Moon
+```
+## Subtitle
+```text
+Lunar Phase & Sky
+```
+## Keywords
+```text
+moon,astronomy,ephemeris,almanac,widget,crescent,calendar,eclipse,night,sky,tracker,orbit,tide,watch
+```
+## macOS description
+```text
+A quiet lunar observatory on Mac.
+```
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &sub_path,
+        r#"# Submission
+## 6. App Review notes
+### macOS reviewer notes
+```
+Desired macOS review notes.
+```
+"#,
+    )
+    .unwrap();
+
+    let docs = parse_store_docs(&listing_path, Some(&sub_path), Some("1.2"), Some(&["mac".into()]))
+        .unwrap();
+    assert_eq!(
+        docs.review_notes.get("mac").map(String::as_str),
+        Some("Desired macOS review notes.")
+    );
+
+    // 1. In sync
+    let in_sync_runner = FakeHelm(|cmd: &[String]| {
+        match cmd.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["apps", "999", "versions", "--platform", "macOS"] => Ok(json!([
+            {"id": "v-mac", "versionString": "1.2", "state": "PREPARE_FOR_SUBMISSION"}
+        ])
+        .to_string()),
+        ["version", "v-mac", "localizations"] => Ok(json!({
+            "localizations": [{"locale": "en-US", "id": "loc-en"}]
+        })
+        .to_string()),
+        ["localization", "loc-en", "show"] => Ok(json!({
+            "values": {
+                "name": "Sample Moon",
+                "subtitle": "Lunar Phase & Sky",
+                "keywords": "moon,astronomy,ephemeris,almanac,widget,crescent,calendar,eclipse,night,sky,tracker,orbit,tide,watch",
+                "description": "A quiet lunar observatory on Mac."
+            }
+        })
+        .to_string()),
+        ["version", "v-mac", "review-info"] => Ok(json!({
+            "exists": true,
+            "reviewDetail": {"notes": "Desired macOS review notes."}
+        })
+        .to_string()),
+        _ => panic!("unexpected command: {cmd:?}"),
+        }
+    });
+
+    let mut out = Vec::new();
+    let code = run_diff_or_sync(
+        MetadataAction::Diff,
+        &docs,
+        &["mac".into()],
+        &["en-US".into()],
+        "999",
+        Some("1.2"),
+        false,
+        true,
+        false,
+        false,
+        &in_sync_runner,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    assert!(String::from_utf8(out).unwrap().contains("OK review-info notes (in sync, 27 chars)"));
+
+    // 2. Drift dry-run does NOT call update
+    let dry_runner = FakeHelm(|cmd: &[String]| {
+        match cmd.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["apps", "999", "versions", "--platform", "macOS"] => Ok(json!([
+            {"id": "v-mac", "versionString": "1.2", "state": "PREPARE_FOR_SUBMISSION"}
+        ])
+        .to_string()),
+        ["version", "v-mac", "localizations"] => Ok(json!({
+            "localizations": [{"locale": "en-US", "id": "loc-en"}]
+        })
+        .to_string()),
+        ["localization", "loc-en", "show"] => Ok(json!({
+            "values": {
+                "name": "Sample Moon",
+                "subtitle": "Lunar Phase & Sky",
+                "keywords": "moon,astronomy,ephemeris,almanac,widget,crescent,calendar,eclipse,night,sky,tracker,orbit,tide,watch",
+                "description": "A quiet lunar observatory on Mac."
+            }
+        })
+        .to_string()),
+        ["version", "v-mac", "review-info"] => Ok(json!({
+            "exists": true,
+            "reviewDetail": {"notes": "Old review notes."}
+        })
+        .to_string()),
+        _ => panic!("unexpected command: {cmd:?}"),
+        }
+    });
+
+    let mut out = Vec::new();
+    let code = run_diff_or_sync(
+        MetadataAction::Sync,
+        &docs,
+        &["mac".into()],
+        &["en-US".into()],
+        "999",
+        Some("1.2"),
+        true,
+        false,
+        false,
+        false,
+        &dry_runner,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("UPDATE review-info notes:"));
+    assert!(text.contains("DRY-RUN: helm-asc version v-mac review-info update --notes <27 chars>"));
+
+    // 3. Live sync calls review-info update
+    let live_runner = FakeHelm(|cmd: &[String]| {
+        match cmd.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["apps", "999", "versions", "--platform", "macOS"] => Ok(json!([
+            {"id": "v-mac", "versionString": "1.2", "state": "PREPARE_FOR_SUBMISSION"}
+        ])
+        .to_string()),
+        ["version", "v-mac", "localizations"] => Ok(json!({
+            "localizations": [{"locale": "en-US", "id": "loc-en"}]
+        })
+        .to_string()),
+        ["localization", "loc-en", "show"] => Ok(json!({
+            "values": {
+                "name": "Sample Moon",
+                "subtitle": "Lunar Phase & Sky",
+                "keywords": "moon,astronomy,ephemeris,almanac,widget,crescent,calendar,eclipse,night,sky,tracker,orbit,tide,watch",
+                "description": "A quiet lunar observatory on Mac."
+            }
+        })
+        .to_string()),
+        ["version", "v-mac", "review-info"] => Ok(json!({
+            "exists": true,
+            "reviewDetail": {"notes": "Old review notes."}
+        })
+        .to_string()),
+        ["version", "v-mac", "review-info", "update", "--notes", "Desired macOS review notes."] => {
+            Ok(json!({"ok": true}).to_string())
+        }
+        _ => panic!("unexpected command: {cmd:?}"),
+        }
+    });
+
+    let mut out = Vec::new();
+    let code = run_diff_or_sync(
+        MetadataAction::Sync,
+        &docs,
+        &["mac".into()],
+        &["en-US".into()],
+        "999",
+        Some("1.2"),
+        false,
+        false,
+        false,
+        false,
+        &live_runner,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    assert!(String::from_utf8(out).unwrap().contains("SYNCED review-info notes"));
+}

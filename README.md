@@ -178,9 +178,19 @@ fuss testflight <BUILD>
 ### `fuss metadata`
 
 - `fuss metadata lint [FILE]` — Checks App Store character limits (30/30/100/170), cross-field and internal keyword duplicates, comma spacing, filler words, universal Name/Subtitle parity across iOS/macOS, localized sections (`es-MX`, `ja`, etc.), screenshot table/list counts, and App Preview video planning.
-- `fuss metadata diff` — Compares `STORE-LISTING.md` and `SUBMISSION.md` against live App Store Connect via `helm-asc` and audits attached builds, URLs, screenshots, and App Preview videos.
-- `fuss metadata sync` — Pushes changed fields to editable App Store Connect versions via `helm-asc`, deduplicating shared `appInfoLocalization` writes (`name`, `subtitle`) across universal iOS/macOS/tvOS platforms.
+- `fuss metadata diff` — Compares `STORE-LISTING.md` and `SUBMISSION.md` (including `## App Review notes` per platform) against live App Store Connect via `helm-asc` and audits attached builds, URLs, screenshots, and App Preview videos.
+- `fuss metadata sync` — Pushes changed fields (including App Review notes via `review-info update`) to editable App Store Connect versions via `helm-asc`, deduplicating shared `appInfoLocalization` writes (`name`, `subtitle`) across universal iOS/macOS/tvOS platforms.
 - `fuss metadata dump` — Emits parsed metadata docs as JSON.
+
+### `fuss submit`, `fuss release-version`, & `fuss offer-codes`
+
+Dry-run by default; pass `--yes` (without `--dry-run`) to execute live App Store Connect mutations. Pass `--json` for structured output.
+
+- `fuss submit version [--app-id ID] [--platforms "mac ios"] [--version VER] [--attach-event ID] [--dry-run | --yes]` — Checks editable version + attached build, reuses or creates a draft submission, attaches the version (and optional event), and submits via `helm-asc`.
+- `fuss submit event <EVENT_ID> [--app-id ID] [--platform ios|mac] [--dry-run | --yes]` — Verifies `inAppEvent readiness` (`isReady: true`), then creates a draft submission, attaches the event, and submits via `helm-asc`.
+- `fuss submit nomination <NOMINATION_ID> [--app-id ID] [--dry-run | --yes]` — Checks `nominations show` for zero `submissionIssues`, runs `nominations submit --dry-run`, and submits with `--yes` via `helm-asc`.
+- `fuss release-version [--app-id ID] [--platforms "mac ios"] [--version VER] [--dry-run | --yes]` — Works directly against the App Store Connect REST API (`POST /v1/appStoreVersionReleaseRequests`) without `helm-asc`, supporting both macOS and Linux for releasing `PENDING_DEVELOPER_RELEASE` versions.
+- `fuss offer-codes list|generate|export` — Lists IAP offer codes, generates one-time code batches (`--count`, `--expiration-date YYYY-MM-DD`, `--environment production|sandbox`, optional `--export-csv` / `--include-redeem-links`), and exports existing batches to CSV via `helm-asc`.
 
 ### `fuss update`
 
